@@ -149,6 +149,8 @@ def calculate_reference_comparison(
         HCMCoupling=np.zeros(indices["nHorCOR"], dtype=float),
         VCMCoupling=np.zeros(indices["nVerCOR"], dtype=float),
         rfStep=float(rm_cfg.rfStep),
+        Frequency=config_module.fixed_parameters.Frequency,
+        HarmNumber=config_module.fixed_parameters.HarmNumber,
         includeDispersion=include_rf,
         calculator=str(rm_cfg.calculator),
         bidirectional=bool(rm_cfg.bidirectional),
