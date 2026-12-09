@@ -178,7 +178,7 @@ def main():
                 scaled=drv.SCALED_LM,
                 plot_fit_parameters=False,
                 auto_correct_delta=drv.AUTO_CORRECT_DELTA,
-                fixedpathlength=drv.FIXED_PATH_LENGTH,
+                fixedpathlength=False,
                 fixedmomentum=drv.FIXED_MOMENTUM,
                 quad_jacobian_file=None,
                 skew_jacobian_file=None,

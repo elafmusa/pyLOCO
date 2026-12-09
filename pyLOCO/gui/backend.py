@@ -555,6 +555,7 @@ def _load_measurements(paths: dict[str, str], options: dict[str, dict[str, Any]]
                 has_rf_metadata = "rf_step_hz" in handle.attrs or "rf_signed_step_hz" in handle.attrs
                 convention = canonical_dispersion_convention(handle.attrs) if (is_pyloco_measurement or has_rf_metadata) else None
             if convention is not None:
+                data["measured_rf_step"] = convention.rf_step_hz
                 already_canonicalized = (
                     dispersion_options.get("rf_difference_sign_convention") == "positive_minus_negative"
                     and dispersion_options.get("source_rf_difference_sign_convention") is not None
@@ -916,6 +917,9 @@ def _build_pyloco_kwargs(*, ring, options, rm_cfg, fit_cfg, constraint_cfg, fixe
     include_dispersion = options.get("includeDispersion", rm_cfg.includeDispersion)
     if include_dispersion and not measured.get("dispersion_supplied", True):
         raise ValueError("Dispersion fitting was requested but no dispersion measurement file was supplied.")
+    fit_list = options.get("fit_list", ())
+    if {"HCMEnergyShift", "VCMEnergyShift"}.intersection(fit_list) and not measured.get("dispersion_supplied", True):
+        raise ValueError("Corrector-energy shifts require a dispersion measurement file.")
     measured_for_fit = _assemble_measured_response(measured, include_dispersion)
     selections = options.get("machine_element_groups", {})
     quad_individuals = bool(getattr(fit_cfg, "individuals", True))
@@ -944,7 +948,8 @@ def _build_pyloco_kwargs(*, ring, options, rm_cfg, fit_cfg, constraint_cfg, fixe
         measured_eta_x=measured["eta_x"], measured_eta_y=measured["eta_y"],
         hor_dispersion_weight=options.get("hor_dispersion_weight", 1.0), ver_dispersion_weight=options.get("ver_dispersion_weight", 1.0),
         CMstep=[hstep, vstep], rfStep=rm_cfg.rfStep if rm_cfg.rfStep is not None else fixed_parameters.rfstep,
-        Frequency=fixed_parameters.Frequency, fit_list=options.get("fit_list", ()),
+        Frequency=fixed_parameters.Frequency, HarmNumber=getattr(fixed_parameters, "HarmNumber", None),
+        measured_rf_step=measured.get("measured_rf_step"), fit_list=fit_list,
         quad_individuals=quad_individuals,
         skew_individuals=skew_individuals,
         tilt_individuals=tilt_individuals,
@@ -1220,7 +1225,8 @@ def _iteration_diagnostics(
         eta_x, eta_y = measured.get("eta_x"), measured.get("eta_y")
         if not measured.get("dispersion_supplied", False) or eta_x is None or eta_y is None:
             raise ValueError("measured dispersion was not supplied")
-        conversion = -momentum_compaction * rf_frequency / rf_step
+        measured_step = measured.get("measured_rf_step", rf_step)
+        conversion = -momentum_compaction * rf_frequency / measured_step
         fitted_dispersion = np.asarray(ring.get_optics(refpts=ords)[2].dispersion, dtype=float)
         result["dispersion_residual_m"] = {
             "x": stats(np.asarray(eta_x, dtype=float) * conversion - fitted_dispersion[:, 0]),
@@ -1376,7 +1382,9 @@ def _save_optics_results(
     eta_x, eta_y = measured.get("eta_x"), measured.get("eta_y")
     try:
         ords = np.asarray(bpm_ords, dtype=np.uint32).ravel()
-        valid_conversion = rf_step not in (None, 0) and rf_frequency is not None and momentum_compaction is not None
+        measured_step = measured.get("measured_rf_step", rf_step)
+        valid_conversion = (measured_step not in (None, 0) and rf_frequency is not None
+                            and momentum_compaction is not None)
         if not measured.get("dispersion_supplied", False):
             raise ValueError("measured dispersion was not supplied")
         if eta_x is None or eta_y is None or len(eta_x) != len(ords) or len(eta_y) != len(ords):
@@ -1387,14 +1395,14 @@ def _save_optics_results(
         fitted_dispersion = np.asarray(fitted_ring.get_optics(refpts=ords)[2].dispersion, dtype=float)
         if reference_dispersion.shape[0] != len(ords) or fitted_dispersion.shape[0] != len(ords):
             raise ValueError("lattice dispersion and BPM mapping lengths differ")
-        conversion = -float(momentum_compaction) * float(rf_frequency) / float(rf_step)
+        conversion = -float(momentum_compaction) * float(rf_frequency) / float(measured_step)
         if conversion == 0:
             raise ValueError("dispersion conversion factor is zero")
         arrays.update({
             "dispersion_diagnostic_available": np.asarray(True),
             "dispersion_measurement_convention": np.asarray("rf_orbit_difference_for_saved_rf_step"),
             "dispersion_display_quantity": np.asarray("rf_orbit_response"),
-            "dispersion_rf_step_hz": np.asarray(float(rf_step)),
+            "dispersion_rf_step_hz": np.asarray(float(measured_step)),
             "dispersion_rf_frequency_hz": np.asarray(float(rf_frequency)),
             "dispersion_momentum_compaction": np.asarray(float(momentum_compaction)),
             "dispersion_bpm_ords": ords,

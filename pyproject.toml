@@ -18,7 +18,7 @@ packages = ["pyLOCO"]
 
 [project]
 name = "accelerator-pyloco"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
   "accelerator-toolbox",
   "h5py",

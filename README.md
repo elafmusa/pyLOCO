@@ -13,16 +13,22 @@ optics using orbit response measurements,” *NIM A* 388 (1997), 27–36,
 Python 3.10 or newer is recommended.
 
 ```bash
-git clone https://github.com/elafmusa/pyLOCO.git
-cd pyLOCO
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[gui]"
+python -m pip install accelerator-pyloco
+```
+
+To run the repository examples, clone the source and install it in the active environment.
+
+```bash
+git clone https://github.com/elafmusa/pyLOCO.git
+cd pyLOCO
+python -m pip install -e .
 ```
 
 ## GUI
 
-Launch the graphical interface from the pyLOCO directory:
+Launch the graphical interface from the activated environment.
 
 ```bash
 pyloco-gui
@@ -39,10 +45,10 @@ On Windows, activate the environment with `.venv\Scripts\activate` instead of
 
 ## Recommended examples
 
-If you are new to pyLOCO, start with the simple single-quadrupole example:
+If you are new to pyLOCO, start with the self-contained quadrupole-error example. Run it from the repository root.
 
 ```bash
-python3 Examples/reconstruct_quadrupoles_errors_examples/reconstruct_one_quad_errors/example_one_quad_error.py
+python3 Examples/reconstruct_quadrupoles_errors_examples/reconstruct_multiple_quad_errors/example_multiple_quad_errors.py
 ```
 
 For a real measured-machine application, use the PETRA III coupling example:
@@ -51,11 +57,33 @@ For a real measured-machine application, use the PETRA III coupling example:
 python3 Examples/PETRAIII/example_measured_coupling.py
 ```
 
-Its settings are in:
+Its settings are in the file below. Point the configuration at your local measurement data.
 
 ```text
 Examples/PETRAIII/pyloco_config_coupling.yaml
 ```
+
+## Longitudinal conditions for fitting
+
+- `pyloco(..., fixedpathlength=None)` (or omitting the argument) preserves
+  the historical 4D fixed-momentum fit. Explicit `False` selects the same
+  condition. Explicit `True` adds the first-order fixed-path-length
+  correction to the corrector ORM columns. Use Linear or Analytical with
+  numerical lattice Jacobians for this mode, without fitting corrector-energy
+  shifts. Recompute cached Jacobians when changing the condition.
+- Tracking (Numerical) computes the 4D fixed-momentum ORM. Full native 6D
+  ORM calculations are unsupported. The standalone RF-response helper can
+  still use a native 6D lattice with an active cavity.
+- Analytical retains its uncoupled transverse point-kick approximation at
+  the corrector entrance. Use Linear or, at fixed momentum, Tracking when
+  finite-length corrector effects are important.
+- `fixedmomentum` is a legacy fit keyword, not a calculator mode switch.
+  The `HCMEnergyShift` and `VCMEnergyShift` fit blocks select additive
+  momentum-shift terms and require measured RF response vectors. Supply
+  `measured_rf_step` if their signed measurement separation differs from
+  the initial model `rfStep`. Omitting it uses the incoming `rfStep`,
+  before any resume or trial update. `includeDispersion` independently
+  controls whether the RF response column enters the fit objective.
 
 ## Tests
 

@@ -48,7 +48,10 @@ def test_benchmark_stage_orm_selection(driver, requested, expected):
     assert driver["benchmark_stage_response_matrix_calculators"](requested) == expected
 
 
-def test_two_stage_wrapper_passes_independent_orm_calculators(driver, monkeypatch, tmp_path):
+@pytest.mark.parametrize("fixedpathlength,expected", [(None, True), (False, False)])
+def test_two_stage_wrapper_passes_independent_orm_calculators(
+    driver, monkeypatch, tmp_path, fixedpathlength, expected,
+):
     calls = []
 
     class Ring:
@@ -83,6 +86,7 @@ def test_two_stage_wrapper_passes_independent_orm_calculators(driver, monkeypatc
         output_dir=tmp_path,
         stage1_response_matrix_calculator="Analytical",
         stage2_response_matrix_calculator="Linear",
+        fixedpathlength=fixedpathlength,
     )
 
     assert [call["response_matrix_calculator"] for call in calls] == [
@@ -91,6 +95,7 @@ def test_two_stage_wrapper_passes_independent_orm_calculators(driver, monkeypatc
     ]
     assert calls[0]["nIter"] == 4
     assert calls[1]["nIter"] == 4
+    assert all(call["fixedpathlength"] is expected for call in calls)
     assert all(call["analytical_implementation"] == "vectorized" for call in calls)
     assert all(call["analytical_use_mp"] is True for call in calls)
     assert all(call["analytical_dispersion_calculator"] == "Linear" for call in calls)

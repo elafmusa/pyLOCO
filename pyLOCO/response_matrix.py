@@ -167,6 +167,27 @@ def calculate_rf_response(
             setattr(ring[int(cavity)], attr, initial)
 
 
+def _fixed_path_length_correction(ring, bpm_ords, cm_ords, kicks, orbit0):
+    """Return the orbit change from enforcing zero first-order path change.
+
+    The integrated (horizontal, vertical) kick projects onto local position
+    dispersion to give the path change at fixed momentum. A momentum change
+    of minus that projection divided by circumference times momentum
+    compaction cancels it. BPM dispersion converts it to a position change.
+    For thick correctors use the existing entrance/exit average as the
+    approximation to the dispersion averaged over the kick distribution.
+    """
+    dp = 1e-5
+    refpts = np.arange(len(ring) + 1)
+    orbit_dp = at.find_orbit4(ring, dp, refpts=refpts)[1].T
+    dispersion = (orbit_dp[[0, 2]] - orbit0[[0, 2]]) / dp
+    correctors = np.concatenate(cm_ords)
+    local_dispersion = (dispersion[:, correctors] + dispersion[:, correctors + 1]) / 2
+    path_change = np.sum(local_dispersion * kicks, axis=0)
+    dp_change = -path_change / (ring.get_s_pos(len(ring))[0] * get_mcf(ring))
+    return np.outer(dispersion[:, bpm_ords].ravel(), dp_change)
+
+
 def response_matrix(
     ring,
     bpm_ords=None,
@@ -180,7 +201,7 @@ def response_matrix(
     coupling_orm=False,
     calculator='Linear',
     NewVectorizedMethod=True,
-    fixedpathlength=True,
+    fixedpathlength=None,
     log_info=False,
     HCMCoupling=None,
     VCMCoupling=None,
@@ -222,6 +243,14 @@ def response_matrix(
     fixedpathlength = _cfg_get(
         config, "fixedpathlength", fixedpathlength
     )
+    if getattr(ring, "is_6d", False):
+        raise ValueError("Full native 6D ORM calculation is unsupported; supply an explicit 4D lattice.")
+    if fixedpathlength is None:
+        # Preserve the direct API's historical behavior for omitted settings.
+        fixedpathlength = calculator in ("Linear", "Analytical")
+    if fixedpathlength and calculator == "Numerical":
+        raise ValueError("Tracking (Numerical) does not support fixedpathlength=True.")
+
     log_info = _cfg_get(
         config, "log_info", log_info
     )
@@ -363,35 +392,8 @@ def response_matrix(
             np.arange(0, NE + 1)
         )
 
-        DP = 1e-5
-
-        ClosedOrbitDP = at.find_orbit4(
-            ring,
-            DP,
-            np.arange(0, NE + 1)
-        )
-
         ClosedOrbit = ClosedOrbit[1].T
-        ClosedOrbitDP = ClosedOrbitDP[1].T
-
-        T = np.transpose(
-            T,
-            (1, 2, 0)
-        )
-
-        Dispersion0 = (
-            ClosedOrbitDP -
-            ClosedOrbit
-        ) / DP
-
-        Dispersion = Dispersion0[:4, :]
-
-        L0 = at.get_s_pos(
-            ring,
-            NE
-        )
-
-        MCF = get_mcf(ring)
+        T = np.transpose(T, (1, 2, 0))
 
         # --------------------------------------------------------------
         # Element transfer matrices
@@ -638,51 +640,6 @@ def response_matrix(
                             @ R0
                         )
 
-            # ----------------------------------------------------------
-            # Fixed path length correction
-            # ----------------------------------------------------------
-
-            if fixedpathlength:
-
-                D = (
-                    HCORTheta[1, i]
-                    *
-                    (
-                        Dispersion[
-                            0,
-                            cm_ords[0][i]
-                        ]
-                        +
-                        Dispersion[
-                            0,
-                            cm_ords[0][i] + 1
-                        ]
-                    )
-                    *
-                    Dispersion[
-                        np.ix_(
-                            [0, 2],
-                            bpm_ords
-                        )
-                    ]
-                    /
-                    L0
-                    /
-                    MCF
-                    /
-                    2.0
-                )
-
-                response_matrix[
-                    :n_bpm,
-                    i
-                ] -= D[0, :].T
-
-                response_matrix[
-                    n_bpm:,
-                    i
-                ] -= D[1, :].T
-
         # ==============================================================
         # VERTICAL CORRECTORS
         # ==============================================================
@@ -858,46 +815,8 @@ def response_matrix(
                             @ R0
                         )
 
-            if fixedpathlength:
-
-                D = (
-                    VCORTheta[1, i]
-                    *
-                    (
-                        Dispersion[
-                            0,
-                            CI
-                        ]
-                        +
-                        Dispersion[
-                            0,
-                            CI + 1
-                        ]
-                    )
-                    *
-                    Dispersion[
-                        np.ix_(
-                            [0, 2],
-                            bpm_ords
-                        )
-                    ]
-                    /
-                    L0
-                    /
-                    MCF
-                    /
-                    2.0
-                )
-
-                response_matrix[
-                    :n_bpm,
-                    n_hcor + i
-                ] -= D[0, :]
-
-                response_matrix[
-                    n_bpm:,
-                    n_hcor + i
-                ] -= D[1, :]
+        if fixedpathlength:
+            kicks = np.concatenate((HCORTheta[[1, 3]], VCORTheta[[1, 3]]), axis=1)
 
     # ======================================================================
     #
@@ -920,40 +839,8 @@ def response_matrix(
         #                 cos(Delta_mu_ij - pi Q)
         #
         #
-        # If fixedpathlength=True, the dispersion/path-length
-        # contribution is also included:
-        #
-        #                       eta_cor_avg * eta_bpm
-        # R_disp(i,j) = - --------------------------------
-        #                              L0 * alpha_c
-        #
-        # where
-        #
-        #                   eta_cor(j) + eta_cor(j+1)
-        # eta_cor_avg = --------------------------------
-        #                                2
-        #
-        #
-        # Therefore the horizontal response to an H corrector is
-        #
-        # dx_i = theta_xj * (R_beta_xx + R_disp_xx)
-        #
-        #
-        # and the vertical response to an H corrector is
-        #
-        # dy_i = theta_xj * R_disp_yx
-        #
-        #
-        # because the BETATRON cross-plane response is assumed zero,
-        # but a vertical-dispersion contribution may still exist.
-        #
-        #
-        # Similarly, for a V corrector:
-        #
-        #   - betatron Mxy = 0
-        #   - betatron Myy is calculated analytically
-        #   - the same fixed-path-length convention used by the
-        #     Linear calculator is applied when fixedpathlength=True.
+        # The shared fixed-path correction below adds the dispersive
+        # contribution to all four blocks when requested.
         #
         # IMPORTANT:
         #
@@ -1254,152 +1141,12 @@ def response_matrix(
                     col
                 ] = theta * Ryy
 
-        # ==============================================================
-        # FIXED PATH LENGTH CORRECTION
-        # ==============================================================
-        #
-        # Same convention as the existing Linear calculator.
-        #
-        # ==============================================================
-
         if fixedpathlength:
-
-            ClosedOrbit = at.find_orbit4(
-                ring,
-                0,
-                np.arange(NE + 1)
-            )
-
-            DP = 1e-5
-
-            ClosedOrbitDP = at.find_orbit4(
-                ring,
-                DP,
-                np.arange(NE + 1)
-            )
-
-            ClosedOrbit = (
-                ClosedOrbit[1].T
-            )
-
-            ClosedOrbitDP = (
-                ClosedOrbitDP[1].T
-            )
-
-            Dispersion0 = (
-                ClosedOrbitDP -
-                ClosedOrbit
-            ) / DP
-
-            Dispersion = (
-                Dispersion0[:4, :]
-            )
-
-            L0 = at.get_s_pos(
-                ring,
-                NE
-            )
-
-            MCF = get_mcf(ring)
-
-            # ----------------------------------------------------------
-            # Horizontal correctors
-            # ----------------------------------------------------------
-
-            for j, cor in enumerate(
-                cm_ords[0]
-            ):
-
-                D = (
-                    dkick_h[j]
-                    *
-                    (
-                        Dispersion[
-                            0,
-                            cor
-                        ]
-                        +
-                        Dispersion[
-                            0,
-                            cor + 1
-                        ]
-                    )
-                    *
-                    Dispersion[
-                        np.ix_(
-                            [0, 2],
-                            bpm_ords
-                        )
-                    ]
-                    /
-                    L0
-                    /
-                    MCF
-                    /
-                    2.0
-                )
-
-                response_matrix[
-                    :n_bpm,
-                    j
-                ] -= D[0, :]
-
-                response_matrix[
-                    n_bpm:,
-                    j
-                ] -= D[1, :]
-
-            # ----------------------------------------------------------
-            # Vertical correctors
-            # ----------------------------------------------------------
-
-            for j, cor in enumerate(
-                cm_ords[1]
-            ):
-
-                col = (
-                    n_hcor +
-                    j
-                )
-
-                D = (
-                    dkick_v[j]
-                    *
-                    (
-                        Dispersion[
-                            0,
-                            cor
-                        ]
-                        +
-                        Dispersion[
-                            0,
-                            cor + 1
-                        ]
-                    )
-                    *
-                    Dispersion[
-                        np.ix_(
-                            [0, 2],
-                            bpm_ords
-                        )
-                    ]
-                    /
-                    L0
-                    /
-                    MCF
-                    /
-                    2.0
-                )
-
-                response_matrix[
-                    :n_bpm,
-                    col
-                ] -= D[0, :]
-
-                response_matrix[
-                    n_bpm:,
-                    col
-                ] -= D[1, :]
+            kicks = np.vstack((
+                np.concatenate((dkick_h, np.zeros_like(dkick_v))),
+                np.concatenate((np.zeros_like(dkick_h), dkick_v)),
+            ))
+            ClosedOrbit = at.find_orbit4(ring, 0, all_refpts)[1].T
 
     # ======================================================================
     #
@@ -1657,6 +1404,11 @@ def response_matrix(
     #     adds the RF-dispersion measurement as an additional column.
     #
     # ======================================================================
+
+    if fixedpathlength and calculator in ("Linear", "Analytical"):
+        response_matrix += _fixed_path_length_correction(
+            ring, bpm_ords, cm_ords, kicks, ClosedOrbit
+        )
 
     if includeDispersion:
 

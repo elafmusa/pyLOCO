@@ -146,6 +146,7 @@ def run_cfg(label,orm,jac,seed_file,m,out_root,n1,n2):
         measured_eta_y=np.asarray(m["measured_eta_y"],float),
         output_dir=out/"pyloco",
         stage1_response_matrix_calculator=stage1_orm,
+        fixedpathlength=False if orm == "Tracking" or jac == "Analytical" else None,
         stage2_response_matrix_calculator=stage2_orm,
     )
     fit_results,fit_dict,ring_fit,fitted_orm,c_bpms_after,details=result

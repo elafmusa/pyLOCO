@@ -149,9 +149,12 @@ def calculate_reference_comparison(
         HCMCoupling=np.zeros(indices["nHorCOR"], dtype=float),
         VCMCoupling=np.zeros(indices["nVerCOR"], dtype=float),
         rfStep=float(rm_cfg.rfStep),
+        Frequency=config_module.fixed_parameters.Frequency,
+        HarmNumber=config_module.fixed_parameters.HarmNumber,
         includeDispersion=include_rf,
         calculator=str(rm_cfg.calculator),
         bidirectional=bool(rm_cfg.bidirectional),
+        fixedpathlength=rm_cfg.fixedpathlength,
     )
     matrix = np.asarray(response_matrix(ring, config=response_config), dtype=float)
     if cancelled():
@@ -168,12 +171,13 @@ def calculate_reference_comparison(
     coefficient = None
     rf_frequency = float(config_module.fixed_parameters.Frequency)
     rf_step = float(rm_cfg.rfStep)
+    measured_rf_step = float(measured.get("measured_rf_step", rf_step))
     if include_rf:
         if rf_step == 0:
             raise ValueError("The signed RF step is zero; physical dispersion cannot be calculated.")
         at_slip = float(ring.get_slip_factor())
         coefficient = at_slip * rf_frequency / rf_step
-        physical_measured = measured_rf * coefficient
+        physical_measured = measured_rf * (at_slip * rf_frequency / measured_rf_step)
         physical_model = model_rf * coefficient
 
     lattice_path = Path(request.lattice_path).expanduser().resolve()
@@ -185,9 +189,11 @@ def calculate_reference_comparison(
         "measurements": dict(request.measurements),
         "calculator": str(rm_cfg.calculator),
         "bidirectional": bool(rm_cfg.bidirectional),
+        "fixedpathlength": bool(rm_cfg.fixedpathlength),
         "horizontal_kick_rad": np.asarray(hstep).tolist(),
         "vertical_kick_rad": np.asarray(vstep).tolist(),
         "rf_step_hz": rf_step,
+        "measured_rf_step_hz": measured_rf_step,
         "rf_frequency_hz": rf_frequency,
         "at_slip_factor": at_slip,
         "physical_dispersion_coefficient": coefficient,

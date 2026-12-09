@@ -165,6 +165,7 @@ def main():
                 measured_eta_x=ex, measured_eta_y=ey,
                 output_dir=cdir / "pyloco",
                 stage1_response_matrix_calculator=stage1_orm,
+                fixedpathlength=False if orm_calc == "Tracking" or jac_calc == "Analytical" else None,
                 stage2_response_matrix_calculator=stage2_orm)
             fit_wall = time.perf_counter() - fit_t0
             _, fit_dict, _, _, _, _ = result
