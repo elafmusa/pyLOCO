@@ -374,6 +374,7 @@ def run_latest_pyloco_two_stage(
     output_dir: Path,
     stage1_response_matrix_calculator: str | None = None,
     stage2_response_matrix_calculator: str | None = None,
+    fixedpathlength: bool | None = None,
 ):
     """
     Reproduce the historical two-stage PETRA IV LOCO workflow using the
@@ -459,7 +460,7 @@ def run_latest_pyloco_two_stage(
 
         plot_fit_parameters=False,
         auto_correct_delta=AUTO_CORRECT_DELTA,
-        fixedpathlength=FIXED_PATH_LENGTH,
+        fixedpathlength=FIXED_PATH_LENGTH if fixedpathlength is None else fixedpathlength,
         fixedmomentum=FIXED_MOMENTUM,
 
         quad_jacobian_file=None,

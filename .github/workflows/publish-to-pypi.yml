@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/accelerator-commissioning
+      url: https://pypi.org/project/accelerator-pyloco/
     permissions:
       id-token: write  # IMPORTANT: mandatory for trusted publishing
 
