@@ -557,6 +557,28 @@ def _resolve_rf_parameters(frequency, harmonic_number):
     return frequency, int(harmonic)
 
 
+def _apply_corrector_energy_shifts(orm, dispersion, h_shifts, v_shifts):
+    """Add the fitted momentum offsets to the corrector columns in place."""
+    if dispersion is not None:
+        shifts = np.concatenate((h_shifts, v_shifts))
+        orm[:, :shifts.size] += np.outer(dispersion, shifts)
+
+
+def _validate_longitudinal_fit(ring, fixedpathlength, calculator, fit_list,
+                               quad_jacobian_calculator, skew_jacobian_calculator):
+    if getattr(ring, "is_6d", False):
+        raise ValueError("Full native 6D ORM fitting is unsupported; supply an explicit 4D lattice.")
+    if not fixedpathlength:
+        return
+    if calculator == "Numerical":
+        raise ValueError("Tracking (Numerical) does not support fixedpathlength=True.")
+    if {"HCMEnergyShift", "VCMEnergyShift"}.intersection(fit_list):
+        raise ValueError("Fixed-path fitting cannot be combined with corrector-energy shifts.")
+    for block, method in (("quads", quad_jacobian_calculator), ("skew_quads", skew_jacobian_calculator)):
+        if block in fit_list and str(method).strip().lower() == "analytical":
+            raise ValueError(f"Fixed-path fitting requires a numerical {block} Jacobian.")
+
+
 def compute_delta_chi2(
     ring,
     p_final,
@@ -579,6 +601,7 @@ def compute_delta_chi2(
     iNoCoupling_chi, iOut_coupled,
     J_,
     response_matrix_calculator="Linear", Frequency=None, HarmNumber=None,
+    fixedpathlength=False, energy_shift_dispersion=None, remove_coupling_=True,
 ):
     """
     MATLAB-equivalent Δχ² per fit parameter
@@ -598,11 +621,13 @@ def compute_delta_chi2(
         rfStep=rfStep,
         includeDispersion=includeDispersion,
         calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+        fixedpathlength=fixedpathlength,
     )
 
     orm_model = response_matrix(ring, config=cfg)
     Cmat = _build_C_matrix(hbpm_gain, hbpm_coupling, vbpm_coupling, vbpm_gain)
     orm_model = Cmat @ orm_model
+    _apply_corrector_energy_shifts(orm_model, energy_shift_dispersion, HCMEnergyShift, VCMEnergyShift)
 
     chi2_nominal = compute_chi_squared_(
         Mmeas=orm_measured.reshape(-1, 1, order="F"),
@@ -611,7 +636,7 @@ def compute_delta_chi2(
         nHBPM=nHBPM, nVBPM=nVBPM,
         nHorCOR=nHorCOR, nVerCOR=nVerCOR,
         include_dispersion=includeDispersion,
-        remove_coupling_=True,
+        remove_coupling_=remove_coupling_,
         iNoCoupling=iNoCoupling_chi,
         iOutliers=iOut_coupled,
         n_fit_parameters=J_
@@ -654,11 +679,13 @@ def compute_delta_chi2(
             VCMEnergyShift=VCMEnergyShift,
             includeDispersion=includeDispersion,
             response_matrix_calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+            fixedpathlength=fixedpathlength,
         )
 
         # Compute ORM
         orm_test = response_matrix(ring_tmp, config=cfg2)
         orm_test = Cmat2 @ orm_test
+        _apply_corrector_energy_shifts(orm_test, energy_shift_dispersion, Hshift2, Vshift2)
 
         # Compute χ²
         chi2_test = compute_chi_squared_(
@@ -668,7 +695,7 @@ def compute_delta_chi2(
             nHBPM=nHBPM, nVBPM=nVBPM,
             nHorCOR=nHorCOR, nVerCOR=nVerCOR,
             include_dispersion=includeDispersion,
-            remove_coupling_=True,
+            remove_coupling_=remove_coupling_,
             iNoCoupling=iNoCoupling_chi,
             iOutliers=iOut_coupled,
             n_fit_parameters=J_
@@ -773,6 +800,7 @@ def compute_jacobian(
     analytical_progress_callback=None,
     analytical_timing_callback=None,
     skew_analytical_timing_callback=None, HarmNumber=None,
+    fixedpathlength=False, energy_shift_dispersion=None,
 ):
     """
     Master function to compute full LOCO Jacobian including:
@@ -952,6 +980,7 @@ def compute_jacobian(
                     cancel_callback=cancel_callback,
                     iteration=iteration,
                     progress_callback=analytical_progress_callback, HarmNumber=HarmNumber,
+                    fixedpathlength=fixedpathlength,
                 )
 
 
@@ -1077,7 +1106,7 @@ def compute_jacobian(
                             includeDispersion=True,
                             rfStep=rf_step,
                             calculator=analytical_dispersion_calculator,
-                            Frequency=Frequency, HarmNumber=HarmNumber,
+                            Frequency=Frequency, HarmNumber=HarmNumber, fixedpathlength=fixedpathlength,
                         )
                         dispersion_reference_model = C @ response_matrix(
                             ring, config=dispersion_reference_cfg
@@ -1113,6 +1142,7 @@ def compute_jacobian(
                             emit_normal_timing, event,
                         ),
                         difference=analytical_dispersion_difference, Frequency=Frequency, HarmNumber=HarmNumber,
+                        fixedpathlength=fixedpathlength,
                     )
                     emit_normal_timing({
                             "dispersion_derivative_seconds": (
@@ -1405,6 +1435,7 @@ def compute_jacobian(
                     cancel_callback=cancel_callback,
                     iteration=iteration,
                     progress_callback=analytical_progress_callback, HarmNumber=HarmNumber,
+                    fixedpathlength=fixedpathlength,
                 )
             elif skew_method == "analytical":
                 C_model_orm = C_model[:, :-1] if includeDispersion else C_model
@@ -1452,7 +1483,7 @@ def compute_jacobian(
                             VCMCoupling=VCMCoupling, includeDispersion=True,
                             rfStep=rf_step,
                             calculator=skew_analytical_dispersion_calculator,
-                            Frequency=Frequency, HarmNumber=HarmNumber,
+                            Frequency=Frequency, HarmNumber=HarmNumber, fixedpathlength=fixedpathlength,
                         )
                         skew_dispersion_reference_model = C @ response_matrix(
                             ring, config=reference_cfg
@@ -1482,6 +1513,7 @@ def compute_jacobian(
                             emit_skew_timing, event,
                         ),
                         difference=skew_analytical_dispersion_difference, Frequency=Frequency, HarmNumber=HarmNumber,
+                        fixedpathlength=fixedpathlength,
                     )
                     dispersion_assembly_started = time.perf_counter()
                     if J_skew.shape[2] == nHorCOR + nVerCOR + 1:
@@ -1648,6 +1680,7 @@ def compute_jacobian(
                 log_filename="tilt_quad_jacobian_logs.txt", quads_tilt_fit=quads_tilt_fit,
                 fit_cfg=fit_cfg, cancel_callback=cancel_callback,
                 Frequency=Frequency, HarmNumber=HarmNumber, CAVords=CAVords,
+                fixedpathlength=fixedpathlength, orm_calculator=response_matrix_calculator,
             )
             print(f"Quad tilt Jacobian: {time.perf_counter()-t:.1f} s")
 
@@ -1715,17 +1748,20 @@ def compute_jacobian(
                                                            includeDispersion, C, HCMCoupling, VCMCoupling, rf_step,
                                                            delta_coupling, Frequency=Frequency,
                                                            HarmNumber=HarmNumber, CAVords=CAVords,
+                                                           fixedpathlength=fixedpathlength, orm_calculator=response_matrix_calculator,
                                                            ) if include_cor_coupling == True else None
 
     J_delta_RF_frequency = calculate_delta_RF_frequency_jacobian(C_model, nHBPM, nVBPM, nHorCOR, nVerCOR, rf_step
                                                                  ) if include_delta_RF_frequency == True else None
 
     J_HCMEnergyShift = calculate_HCMEnergyShift_jacobian(ring, C_model, nHBPM, nVBPM, nHorCOR, nVerCOR, rf_step,
-                                                         measured_eta_x, measured_eta_y, Frequency
+                                                         measured_eta_x, measured_eta_y, Frequency,
+                                                         energy_shift_dispersion=energy_shift_dispersion
                                                          ) if include_HCMEnergyShift == True else None
 
     J_VCMEnergyShift = calculate_VCMEnergyShift_jacobian(ring, C_model, nHBPM, nVBPM, nHorCOR, nVerCOR, rf_step,
-                                                         measured_eta_x, measured_eta_y, Frequency
+                                                         measured_eta_x, measured_eta_y, Frequency,
+                                                         energy_shift_dispersion=energy_shift_dispersion
                                                          ) if include_VCMEnergyShift == True else None
 
     return full_jacobian_(J_quad=J_quad, J_quad_tilt=J_quad_tilt, J_skew=J_skew, J_bpm=J_bpm_gain, J_cor=J_cor_gain,
@@ -1837,7 +1873,7 @@ def calculate_quads_jacobian(
         fit_cfg=None, output_dir="output",
         log_filename="quad_jacobian_logs.txt", processes=None, includeDispersion=False,
         orm_calculator="Linear", Frequency=None, cancel_callback=None, iteration=None,
-        progress_callback=None, HarmNumber=None,
+        progress_callback=None, HarmNumber=None, fixedpathlength=False,
 ):
     Frequency, HarmNumber = _resolve_rf_parameters(Frequency, HarmNumber)
 
@@ -1884,7 +1920,7 @@ def calculate_quads_jacobian(
                 individuals, HCMCoupling, VCMCoupling, rf_step,
                 auto_correct_delta,
                 block, fit_cfg_dict, includeDispersion, orm_calculator,
-                CAVords, iteration, Frequency, HarmNumber,
+                CAVords, iteration, Frequency, HarmNumber, fixedpathlength,
             ))
 
         worker_count = available_worker_count(
@@ -1993,7 +2029,7 @@ def calculate_quads_dispersion_jacobian(
     worker_chunksize=1,
     reuse_adaptive_plus_rf=False,
     report=True,
-    diagnostics_callback=None, Frequency=None, HarmNumber=None,
+    diagnostics_callback=None, Frequency=None, HarmNumber=None, fixedpathlength=False,
 ):
     """
     Calculate only the dispersion-column derivative with respect
@@ -2109,6 +2145,7 @@ def calculate_quads_dispersion_jacobian(
             worker_transport=worker_transport,
             worker_chunksize=worker_chunksize,
             reuse_adaptive_plus_rf=reuse_adaptive_plus_rf, Frequency=Frequency, HarmNumber=HarmNumber,
+            fixedpathlength=fixedpathlength,
         )
         if diagnostics_callback is not None:
             worker_diagnostics = getattr(
@@ -2153,6 +2190,7 @@ def calculate_quads_dispersion_jacobian(
             includeDispersion=True, orm_calculator=orm_calculator,
             Frequency=Frequency,
             cancel_callback=cancel_callback, processes=workers, HarmNumber=HarmNumber,
+            fixedpathlength=fixedpathlength,
         )
         if diagnostics_callback is not None:
             retained = full_jacobian[:, :, -1]
@@ -2235,6 +2273,7 @@ def calculate_quads_dispersion_jacobian(
         includeDispersion=True,
         rfStep=rf_step,
         calculator=orm_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+        fixedpathlength=fixedpathlength,
     )
 
     # ============================================================
@@ -2770,7 +2809,7 @@ def _dispersion_rf_only_worker(
         bpm_indexes, individuals, HCMCoupling, VCMCoupling, rf_step,
         CAVords, auto_correct_delta, fit_cfg, orm_calculator, block,
         difference="central", return_diagnostics=False,
-        reuse_adaptive_plus_rf=False, Frequency=None, HarmNumber=None):
+        reuse_adaptive_plus_rf=False, Frequency=None, HarmNumber=None, fixedpathlength=False):
     diagnostics = []
     values, steps = calculate_quads_dispersion_jacobian(
         ring=ring, C_model=G_CMODEL, dkick=dkick,
@@ -2783,6 +2822,7 @@ def _dispersion_rf_only_worker(
         report=False, diagnostics_callback=diagnostics.append,
         difference=difference,
         reuse_adaptive_plus_rf=reuse_adaptive_plus_rf, Frequency=Frequency, HarmNumber=HarmNumber,
+        fixedpathlength=fixedpathlength,
     )
     attempts = next((event.get("adaptive_step_evaluation_counts", [None])[0]
                      for event in diagnostics
@@ -2826,6 +2866,7 @@ def _dispersion_rf_only_stateful_worker(
         state["CAVords"], state["auto_correct_delta"], state["fit_cfg"],
         state["orm_calculator"], state["block"], difference, True,
         reuse_adaptive_plus_rf, state["Frequency"], state["HarmNumber"],
+        state["fixedpathlength"],
     )
 
 
@@ -2834,7 +2875,8 @@ def _calculate_dispersion_jacobian_rf_only_mp(
         dk, C, individuals, HCMCoupling, VCMCoupling, rf_step, CAVords,
         auto_correct_delta, fit_cfg, orm_calculator, cancel_callback, block,
         workers=None, difference="central", worker_transport="per_task",
-        worker_chunksize=1, reuse_adaptive_plus_rf=False, Frequency=None, HarmNumber=None):
+        worker_chunksize=1, reuse_adaptive_plus_rf=False, Frequency=None, HarmNumber=None,
+        fixedpathlength=False):
     total_started = time.perf_counter()
     shm_C = shm_Cm = None
     try:
@@ -2872,7 +2914,7 @@ def _calculate_dispersion_jacobian_rf_only_mp(
             ring, dkick, used_cor_ind, bpm_indexes, individuals,
             HCMCoupling, VCMCoupling, rf_step, CAVords,
             auto_correct_delta, fit_cfg, orm_calculator, block, difference, True,
-            reuse_adaptive_plus_rf, Frequency, HarmNumber,
+            reuse_adaptive_plus_rf, Frequency, HarmNumber, fixedpathlength,
         ) for position, parameter in enumerate(quads_ind)]
         worker_function = _dispersion_rf_only_worker
         if worker_transport == "initializer":
@@ -2884,6 +2926,7 @@ def _calculate_dispersion_jacobian_rf_only_mp(
                 "CAVords": CAVords, "auto_correct_delta": auto_correct_delta,
                 "fit_cfg": fit_cfg, "orm_calculator": orm_calculator,
                 "block": block, "Frequency": Frequency, "HarmNumber": HarmNumber,
+                "fixedpathlength": fixedpathlength,
             }
             if initializer is _init_shared:
                 initializer = _init_dispersion_worker_shared
@@ -3459,7 +3502,7 @@ def calculate_quads_tilt_jacobian(
     quads_tilt_fit=None,
     fit_cfg=None,
     cancel_callback=None,
-    *, Frequency=None, HarmNumber=None, CAVords=None,
+    *, Frequency=None, HarmNumber=None, CAVords=None, fixedpathlength=False, orm_calculator="Linear",
 ):
 
     Frequency, HarmNumber = _resolve_rf_parameters(Frequency, HarmNumber)
@@ -3542,7 +3585,7 @@ def calculate_quads_tilt_jacobian(
                     tilt_fit_i,
                     fit_cfg_dict,
                     includeDispersion,
-                    Frequency, HarmNumber, CAVords,
+                    Frequency, HarmNumber, CAVords, fixedpathlength, orm_calculator,
                 )
             )
 
@@ -3702,7 +3745,7 @@ def generating_quads_response_matrices(
         delta_init, individuals, HCMCoupling, VCMCoupling,
         rf_step, auto_correct_delta, block, fit_cfg,
         includeDispersion, orm_calculator="Linear", CAVords=None,
-        iteration=None, Frequency=None, HarmNumber=None,
+        iteration=None, Frequency=None, HarmNumber=None, fixedpathlength=False,
 ):
     """
     Generate the numerical quadrupole Jacobian for one fitted
@@ -3873,7 +3916,7 @@ def generating_quads_response_matrices(
         includeDispersion=includeDispersion,
         rfStep=rf_step,
         calculator=orm_calculator,
-        Frequency=Frequency, HarmNumber=HarmNumber,
+        Frequency=Frequency, HarmNumber=HarmNumber, fixedpathlength=fixedpathlength,
     )
 
     # ============================================================
@@ -4302,7 +4345,7 @@ def generating_quads_tilt_response_matrices(
         quads_tilt_fit,
         fit_cfg,
         includeDispersion,
-        Frequency=None, HarmNumber=None, CAVords=None,
+        Frequency=None, HarmNumber=None, CAVords=None, fixedpathlength=False, orm_calculator="Linear",
 ):
     logs = []
 
@@ -4404,6 +4447,7 @@ def generating_quads_tilt_response_matrices(
             includeDispersion=includeDispersion,
             rfStep=rf_step,
             Frequency=Frequency, HarmNumber=HarmNumber, cav_ords=CAVords,
+            fixedpathlength=fixedpathlength, calculator=orm_calculator,
         )
 
         C_measured = response_matrix(
@@ -4667,6 +4711,7 @@ def calculate_corrector_coupling_jacobian(
         nVerCOR,
         includeDispersion, C, HCMCoupling, VCMCoupling, rf_step,
         delta_coupling=1e-6, *, Frequency=None, HarmNumber=None, CAVords=None,
+        fixedpathlength=False, orm_calculator="Linear",
 ):
     nBPM_total = nHBPM + nVBPM
     nCOR_total = nHorCOR + nVerCOR
@@ -4681,6 +4726,7 @@ def calculate_corrector_coupling_jacobian(
         HCMCoupling=HCMCoupling, VCMCoupling=VCMCoupling,
         includeDispersion=includeDispersion, rfStep=rf_step,
         Frequency=Frequency, HarmNumber=HarmNumber,
+        fixedpathlength=fixedpathlength, calculator=orm_calculator,
     )
     GR = response_matrix(ring, config=cfg)
 
@@ -4706,7 +4752,7 @@ def calculate_corrector_coupling_jacobian(
 
 
 def calculate_HCMEnergyShift_jacobian(ring, C_model, nHBPM, nVBPM, nHorCOR, nVerCOR, rf_step, measured_eta_x,
-                                      measured_eta_y, Frequency):
+                                      measured_eta_y, Frequency, *, energy_shift_dispersion=None):
     nBPM_total = nHBPM + nVBPM
     nCOR_total = nHorCOR + nVerCOR
     nCols = C_model.shape[1]
@@ -4717,21 +4763,18 @@ def calculate_HCMEnergyShift_jacobian(ring, C_model, nHBPM, nVBPM, nHorCOR, nVer
         # return None
 
     nParams_total = nHorCOR
-    alpha_mc = get_mcf(ring)
-
-    eta_x_mcf = -alpha_mc * Frequency * measured_eta_x / rf_step
-    eta_y_mcf = -alpha_mc * Frequency * measured_eta_y / rf_step
+    if energy_shift_dispersion is None:
+        factor = -get_mcf(ring) * Frequency / rf_step
+        energy_shift_dispersion = factor * np.concatenate((measured_eta_x, measured_eta_y))
     J_HCMEnergyShift = np.zeros((nParams_total, nBPM_total, nCols))
-
     for i in range(nHorCOR):
-        J_HCMEnergyShift[i, :nHBPM, i] = eta_x_mcf
-        J_HCMEnergyShift[i, nHBPM:, i] = eta_y_mcf
+        J_HCMEnergyShift[i, :, i] = energy_shift_dispersion
 
     return J_HCMEnergyShift
 
 
 def calculate_VCMEnergyShift_jacobian(ring, C_model, nHBPM, nVBPM, nHorCOR, nVerCOR, rf_step, measured_eta_x,
-                                      measured_eta_y, Frequency):
+                                      measured_eta_y, Frequency, *, energy_shift_dispersion=None):
     nBPM_total = nHBPM + nVBPM
     nCOR_total = nHorCOR + nVerCOR
     nCols = C_model.shape[1]
@@ -4742,16 +4785,12 @@ def calculate_VCMEnergyShift_jacobian(ring, C_model, nHBPM, nVBPM, nHorCOR, nVer
         # return None
 
     nParams_total = nVerCOR
-    alpha_mc = get_mcf(ring)
-
-    eta_x_mcf = -alpha_mc * Frequency * measured_eta_x / rf_step
-    eta_y_mcf = -alpha_mc * Frequency * measured_eta_y / rf_step
-
+    if energy_shift_dispersion is None:
+        factor = -get_mcf(ring) * Frequency / rf_step
+        energy_shift_dispersion = factor * np.concatenate((measured_eta_x, measured_eta_y))
     J_VCMEnergyShift = np.zeros((nParams_total, nBPM_total, nCols))
-
     for i in range(nVerCOR):
-        J_VCMEnergyShift[i, :nHBPM, i + nHorCOR] = eta_x_mcf
-        J_VCMEnergyShift[i, nHBPM:, i + nHorCOR] = eta_y_mcf
+        J_VCMEnergyShift[i, :, i + nHorCOR] = energy_shift_dispersion
 
     return J_VCMEnergyShift
 
@@ -5592,7 +5631,7 @@ def _prepare_ring_and_rmconfig(
         HCMCoupling, VCMCoupling,
         hbpm_gain, hbpm_coupling, vbpm_coupling, vbpm_gain,
         HCMEnergyShift, VCMEnergyShift, includeDispersion,
-        response_matrix_calculator="Linear", Frequency=None, HarmNumber=None,
+        response_matrix_calculator="Linear", Frequency=None, HarmNumber=None, fixedpathlength=False,
 ):
     """
     Build a *temporary* ring with the trial fit applied, and an RMConfig
@@ -5631,6 +5670,7 @@ def _prepare_ring_and_rmconfig(
         rfStep=float(np.asarray(prop.get('delta_rf', rfStep)).ravel()[0]),
         includeDispersion=includeDispersion,
         calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+        fixedpathlength=fixedpathlength,
     )
 
     Cmat = _build_C_matrix(
@@ -5916,7 +5956,8 @@ def pyloco(
         # LM options
         nLMIter=10, Starting_Lambda=1e-3, max_lm_lambda=15, scaled=True,
         # more options
-        plot_fit_parameters=False, auto_correct_delta=True, fixedpathlength=True, fixedmomentum=False,
+        plot_fit_parameters=False, auto_correct_delta=True,
+        fixedpathlength=None, fixedmomentum=False, measured_rf_step=None,
         fit_cfg=None,
         # Jacopians files
         quad_jacobian_file=None,
@@ -5980,12 +6021,23 @@ def pyloco(
 
     ``rfStep`` is the signed full RF excitation separation in Hz. Fitting or
     resuming ``delta_rf`` can change this separation while leaving the nominal
-    machine settings unchanged. Recompute any explicitly supplied cached
-    dispersion Jacobians generated with different RF settings or an older
-    backend that did not propagate them.
+    machine settings unchanged. The optional measured_rf_step preserves the
+    original measurement separation when the starting model uses another step.
+
+    Omitted fixedpathlength retains the historical fixed-momentum baseline.
+    Explicit True requires a 4D Linear or Analytical model with numerical
+    lattice Jacobians and no fitted corrector-energy shifts. The legacy
+    fixedmomentum keyword remains accepted; the fit list selects energy shifts.
+    Recompute cached Jacobians generated with different longitudinal or RF
+    settings, including caches from versions that omitted this flag.
     """
     Frequency, HarmNumber = _resolve_rf_parameters(Frequency, HarmNumber)
 
+    fixedpathlength = bool(fixedpathlength)
+    measured_rf_step = rfStep if measured_rf_step is None else measured_rf_step
+    if rfStep is None and not includeDispersion and "delta_rf" not in fit_list:
+        # Keep a numeric slot in the legacy cumulative fit result.
+        rfStep = fixed_parameters.rfstep
     orm_terms = normalize_orm_terms(orm_terms, remove_coupling_)
     # Compatibility boolean remains available to the historical code paths;
     # every reduced objective now uses the explicit index mask below.
@@ -6020,6 +6072,8 @@ def pyloco(
         response_matrix_calculator, quad_jacobian_calculator
     )
     response_matrix_calculator = calculator_plan["response_matrix_calculator"]
+    _validate_longitudinal_fit(ring, fixedpathlength, response_matrix_calculator, fit_list,
+                               quad_jacobian_calculator, skew_jacobian_calculator)
     if (
         str(response_matrix_calculator).strip().lower() == "analytical"
         and orm_terms != "diagonal"
@@ -6153,14 +6207,24 @@ def pyloco(
                     quad_individuals, skew_individuals, tilt_individuals, fit_cfg,
                 )
 
-    if fixedmomentum and \
-            'HCMEnergyShift' not in fit_list and \
-            'VCMEnergyShift' not in fit_list:
-        fixedmomentum = True
-        # fixedpathlength = True
-
-    if fixedpathlength == False or 'HCMEnergyShift' in fit_list or 'VCMEnergyShift' in fit_list:
-        fixedmomentum = True
+    if continue_from_previous and previous_ring is not None:
+        _validate_longitudinal_fit(ring, fixedpathlength, response_matrix_calculator, fit_list,
+                                   quad_jacobian_calculator, skew_jacobian_calculator)
+    energy_shift_dispersion = None
+    if {"HCMEnergyShift", "VCMEnergyShift"}.intersection(fit_list):
+        if measured_rf_step is None or not np.isfinite(measured_rf_step) or measured_rf_step == 0:
+            raise ValueError("Corrector-energy shifts require a finite, nonzero measured RF step.")
+        x = np.asarray(measured_eta_x, dtype=float)
+        y = np.asarray(measured_eta_y, dtype=float)
+        if x.shape != (nHBPM,) or y.shape != (nVBPM,) or not np.all(np.isfinite(np.r_[x, y])):
+            raise ValueError("Corrector-energy shifts require finite measured RF vectors in BPM order.")
+        # Freeze the measured dispersion conversion for the fit, independent of
+        # model optics and any trial or resumed RF excitation separation.
+        energy_shift_dispersion = -get_mcf(ring) * Frequency / measured_rf_step * np.r_[x, y]
+        if "HCMEnergyShift" not in fit_list:
+            HCMEnergyShift = np.zeros(nHorCOR)
+        if "VCMEnergyShift" not in fit_list:
+            VCMEnergyShift = np.zeros(nVerCOR)
 
     if inetial_fit_parameters is None and (not continue_from_previous or not previous_fit_dict):
         inetial_fit_parameters, blocks = build_initial_fit_parameters(
@@ -6263,7 +6327,8 @@ def pyloco(
                        cav_ords=CAVords,
                        HCMCoupling=HCMCoupling, VCMCoupling=VCMCoupling, rfStep=rfStep,
                        includeDispersion=includeDispersion,
-                       calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber)
+                       calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+                       fixedpathlength=fixedpathlength)
         orm_started = time.perf_counter()
         _trace_calculator(calculator_trace_callback, "main_model_orm", cfg.calculator)
         orm_model = response_matrix(ring, config=cfg)
@@ -6389,6 +6454,7 @@ def pyloco(
             force_recompute=force_recompute,
             output_dir=output_dir,
             save_jacobians=save_jacobians, HarmNumber=HarmNumber,
+            fixedpathlength=fixedpathlength, energy_shift_dispersion=energy_shift_dispersion,
 
 
         )
@@ -6396,20 +6462,7 @@ def pyloco(
         jacobian_seconds = time.perf_counter() - jacobian_started
 
 
-        if fixedmomentum == True:
-
-            AlphaMCF = get_mcf(ring)
-
-            eta_x_mcf = -AlphaMCF * Frequency * measured_eta_x / rfStep
-            eta_y_mcf = -AlphaMCF * Frequency * measured_eta_y / rfStep
-            # Modify ORM with HCMEnergyShift/VCMEnergyShift effects
-            for i in range(nHorCOR):
-                orm_model[:nHBPM, i] += HCMEnergyShift[i] * eta_x_mcf
-                orm_model[nHBPM:, i] += HCMEnergyShift[i] * eta_y_mcf
-            for i in range(nVerCOR):
-                j = nHorCOR + i
-                orm_model[:nHBPM, j] += VCMEnergyShift[i] * eta_x_mcf
-                orm_model[nHBPM:, j] += VCMEnergyShift[i] * eta_y_mcf
+        _apply_corrector_energy_shifts(orm_model, energy_shift_dispersion, HCMEnergyShift, VCMEnergyShift)
 
         # --- 3) Flatten, weights, optional coupling removal/outliers ---
         weights_flat_, weights_flat_chi_ = weight_matrix(weights, includeDispersion,
@@ -6543,7 +6596,8 @@ def pyloco(
             else:
                 Jw, norm_factors = normalize_jacobian_componentwise(
                     ring, Jw, y_model, weights_flat, nHBPM, nVBPM, nHorCOR, nVerCOR, CMstep,
-                    fit_list, quads_ords, quads_tilt_ind, skew_ords, rfStep, Frequency=Frequency
+                    fit_list, quads_ords, quads_tilt_ind, skew_ords,
+                    measured_rf_step, Frequency=Frequency
                 )
         else:
             norm_factors = None
@@ -6681,6 +6735,7 @@ def pyloco(
                     vbpm_coupling=vbpm_coupling, vbpm_gain=vbpm_gain,
                     HCMEnergyShift=HCMEnergyShift, VCMEnergyShift=VCMEnergyShift, includeDispersion=includeDispersion,
                     response_matrix_calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+                    fixedpathlength=fixedpathlength,
                 )
 
                 # Trial ORM on the *temp* ring
@@ -6709,19 +6764,7 @@ def pyloco(
                         break
                     continue
 
-                # Fixed path length adjustment (trial)
-                if fixedmomentum == True:
-                    AlphaMCF = get_mcf(ring_tmp)
-                    rf_used = float(np.asarray(prop_dict.get('delta_rf', rfStep)).ravel()[0])
-                    eta_x_mcf = -AlphaMCF * Frequency * measured_eta_x / rf_used
-                    eta_y_mcf = -AlphaMCF * Frequency * measured_eta_y / rf_used
-                    for iH in range(nHorCOR):
-                        orm_trial[:nHBPM, iH] += Hshift2[iH] * eta_x_mcf
-                        orm_trial[nHBPM:, iH] += Hshift2[iH] * eta_y_mcf
-                    for iV in range(nVerCOR):
-                        jcol = nHorCOR + iV
-                        orm_trial[:nHBPM, jcol] += Vshift2[iV] * eta_x_mcf
-                        orm_trial[nHBPM:, jcol] += Vshift2[iV] * eta_y_mcf
+                _apply_corrector_energy_shifts(orm_trial, energy_shift_dispersion, Hshift2, Vshift2)
 
                 postprocessed_nonfinite_count = _require_finite_evaluation(
                     orm_trial,
@@ -6901,7 +6944,8 @@ def pyloco(
                         cav_ords=CAVords,
                         HCMCoupling=HCMCoupling, VCMCoupling=VCMCoupling,
                         rfStep=rfStep, includeDispersion=includeDispersion,
-                        calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber)
+                        calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+                        fixedpathlength=fixedpathlength)
         final_orm_started = time.perf_counter()
         _trace_calculator(calculator_trace_callback, "final_model_orm", cfg3.calculator)
         orm_model_after = response_matrix(ring, config=cfg3)
@@ -6909,18 +6953,7 @@ def pyloco(
         C_bpms_after = _build_C_matrix(hbpm_gain, hbpm_coupling, vbpm_coupling, vbpm_gain)
         orm_model_after = _build_C_matrix(hbpm_gain, hbpm_coupling, vbpm_coupling, vbpm_gain) @ orm_model_after
 
-        if fixedmomentum == True:
-
-            AlphaMCF = get_mcf(ring)
-            eta_x_mcf = -AlphaMCF * Frequency * measured_eta_x / rfStep
-            eta_y_mcf = -AlphaMCF * Frequency * measured_eta_y / rfStep
-            for i in range(nHorCOR):
-                orm_model_after[:nHBPM, i] += HCMEnergyShift[i] * eta_x_mcf
-                orm_model_after[nHBPM:, i] += HCMEnergyShift[i] * eta_y_mcf
-            for i in range(nVerCOR):
-                jj = nHorCOR + i
-                orm_model_after[:nHBPM, jj] += VCMEnergyShift[i] * eta_x_mcf
-                orm_model_after[nHBPM:, jj] += VCMEnergyShift[i] * eta_y_mcf
+        _apply_corrector_energy_shifts(orm_model_after, energy_shift_dispersion, HCMEnergyShift, VCMEnergyShift)
 
         y_model_after_ = orm_model_after.reshape(-1, 1, order="F")
         if filter_orm_terms:
@@ -7038,6 +7071,7 @@ def pyloco(
                 iOut_coupled=iOut_coupled_persistent,
                 J_=J_,
                 response_matrix_calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
+                fixedpathlength=fixedpathlength, energy_shift_dispersion=energy_shift_dispersion, remove_coupling_=filter_orm_terms,
             )
 
             delta_chi2_history.append(delta_chi2_iter)

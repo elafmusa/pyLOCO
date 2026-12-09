@@ -467,7 +467,7 @@ def model_orm(data: dict[str, Any]) -> np.ndarray:
         dkick=data["cm_step"], bidirectional=True, includeDispersion=False,
         rfStep=float(cfg["rf"]["step_hz"]), Frequency=float(cfg["rf"]["frequency_hz"]),
         HarmNumber=int(cfg["rf"].get("harmonic_number", fixed_parameters.HarmNumber)),
-        fixedpathlength=False,
+        fixedpathlength=bool(cfg.get("loco", {}).get("fixedpathlength", False)),
     )
     return response_matrix(data["ring"], config=rm_cfg)
 
@@ -546,7 +546,7 @@ def run_fit(data: dict[str, Any], *, coupling: bool | None = None,
             max_lm_lambda=float(loco["max_lm_lambda"]), scaled=bool(loco["scaled"]),
             plot_fit_parameters=bool(loco.get("plot_fit_parameters", False)),
             auto_correct_delta=bool(loco.get("auto_correct_delta", True)),
-            fixedpathlength=bool(loco.get("fixedpathlength", False)),
+            fixedpathlength=loco.get("fixedpathlength"),
             fixedmomentum=False, fit_cfg=fit_cfg, constraint_cfg=constraint_cfg,
             calculate_delta_chi2=bool(loco.get("calculate_delta_chi2", False)),
             initial_chi2_callback=initial_chi2.append,

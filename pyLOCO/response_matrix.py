@@ -201,7 +201,7 @@ def response_matrix(
     coupling_orm=False,
     calculator='Linear',
     NewVectorizedMethod=True,
-    fixedpathlength=True,
+    fixedpathlength=None,
     log_info=False,
     HCMCoupling=None,
     VCMCoupling=None,
@@ -243,6 +243,14 @@ def response_matrix(
     fixedpathlength = _cfg_get(
         config, "fixedpathlength", fixedpathlength
     )
+    if getattr(ring, "is_6d", False):
+        raise ValueError("Full native 6D ORM calculation is unsupported; supply an explicit 4D lattice.")
+    if fixedpathlength is None:
+        # Preserve the direct API's historical behavior for omitted settings.
+        fixedpathlength = calculator in ("Linear", "Analytical")
+    if fixedpathlength and calculator == "Numerical":
+        raise ValueError("Tracking (Numerical) does not support fixedpathlength=True.")
+
     log_info = _cfg_get(
         config, "log_info", log_info
     )
