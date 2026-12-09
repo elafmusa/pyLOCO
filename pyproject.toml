@@ -19,6 +19,28 @@ packages = ["pyLOCO"]
 [project]
 name = "accelerator-pyloco"
 version = "0.4.2"
+description = "Python implementation of Linear Optics from Closed Orbits (LOCO) for accelerator optics measurement and correction."
+readme = "README.md"
+
+authors = [
+  { name = "Elaf Musa", email = "elaf.musa@desy.de" }
+]
+
+keywords = [
+  "accelerator physics",
+  "LOCO",
+  "beam dynamics",
+  "optics correction",
+  "orbit response matrix",
+  "particle accelerators"
+]
+
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Physics"
+]
+
 dependencies = [
   "accelerator-toolbox",
   "h5py",
@@ -28,6 +50,11 @@ dependencies = [
   "PySide6",
   "tomli; python_version < '3.11'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/elafmusa/pyLOCO"
+Repository = "https://github.com/elafmusa/pyLOCO"
+Issues = "https://github.com/elafmusa/pyLOCO/issues"
 
 [project.optional-dependencies]
 gui = ["PySide6", "matplotlib"]
