@@ -12,6 +12,7 @@ import numpy as np
 import yaml
 
 from pyLOCO.analysis import plot_matrices
+from pyLOCO.continuation import invalidate_continuation, save_continuation_lattice
 from pyLOCO.pyloco import get_fit_param_block, last_by_sorted_key
 
 
@@ -166,6 +167,7 @@ def extract_corrections(data: dict[str, Any], fit: dict[str, Any]) -> dict[str, 
 
 def save_run_results(data: dict[str, Any], initial_orm: np.ndarray, fit: dict[str, Any], output: Path) -> dict[str, Any]:
     plots, correction, results = _directories(output)
+    invalidate_continuation(results)
     np.save(results / "fit_results.npy", np.asarray(fit["fit_results"], dtype=object), allow_pickle=True)
     np.save(results / "orm_model_after.npy", fit["orm"])
     np.save(results / "chi2_history.npy", np.asarray(fit["chi2"]))
@@ -179,8 +181,7 @@ def save_run_results(data: dict[str, Any], initial_orm: np.ndarray, fit: dict[st
         with (results / "blocks.pkl").open("wb") as stream:
             pickle.dump(fit["blocks"], stream)
     try:
-        import at
-        at.save_lattice(fit["ring"], str(results / "ring_pyloco.mat"))
+        save_continuation_lattice(fit["ring"], results / "ring_pyloco.mat", metadata=True)
     except Exception as exc:
         fit["lattice_save_warning"] = str(exc)
 

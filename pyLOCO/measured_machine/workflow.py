@@ -15,6 +15,7 @@ import h5py
 import numpy as np
 import yaml
 
+from pyLOCO.continuation import load_continuation_metadata
 from pyLOCO.config import ConstraintConfig, FitInitConfig, FitResumeConfig, RMConfig, fixed_parameters
 from pyLOCO.user_config import build_constraints, selected_fit_parameters
 from pyLOCO.pyloco import pyloco, remove_bad_bpms
@@ -405,15 +406,19 @@ def load_resume_state(value: Any, base: Path) -> dict[str, Any] | None:
         raise FileNotFoundError("Previous fit is missing: " + ", ".join(missing))
     ring = at.load_lattice(ring_path)
     ring.disable_6d()
+    fit_results_path = results / resume.fit_results_file if resume.fit_results_file else None
+    if fit_results_path is not None and not fit_results_path.is_file():
+        fit_results_path = None
+    load_continuation_metadata(
+        ring, results, ring_path=ring_path, fit_dict_path=fit_dict_path, fit_results_path=fit_results_path,
+    )
     with fit_dict_path.open("rb") as stream:
         fit_dict = pickle.load(stream)
     if not isinstance(fit_dict, dict) or not fit_dict:
         raise ValueError(f"Previous fit dictionary {fit_dict_path} is empty or invalid")
     fit_results = None
-    if resume.fit_results_file:
-        fit_results_path = results / resume.fit_results_file
-        if fit_results_path.is_file():
-            fit_results = np.load(fit_results_path, allow_pickle=True).tolist()
+    if fit_results_path is not None:
+        fit_results = np.load(fit_results_path, allow_pickle=True).tolist()
     return {"ring": ring, "fit_dict": fit_dict, "fit_results": fit_results,
             "results_directory": results}
 

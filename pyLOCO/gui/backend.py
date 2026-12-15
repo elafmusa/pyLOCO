@@ -7,6 +7,10 @@ GUI logging, and saves the returned objects in a project results directory.
 
 from __future__ import annotations
 
+from pyLOCO.continuation import (
+    METADATA_FILE, invalidate_continuation, load_continuation_metadata, save_continuation_lattice,
+)
+
 import contextlib
 import io
 import json
@@ -1021,6 +1025,10 @@ def _load_resume_mapping(mapping: dict[str, Any] | None, log) -> dict[str, Any] 
     import at
     import numpy as np
     ring = at.load_lattice(ring_path)
+    load_continuation_metadata(
+        ring, results, ring_path=ring_path, fit_dict_path=fit_dict_path,
+        fit_results_path=results / fit_results_name if fit_results_name else None,
+    )
     with fit_dict_path.open("rb") as stream:
         fit_dict = pickle.load(stream)
     fit_results = None
@@ -1430,6 +1438,7 @@ def _save_optics_results(
 def _save_outputs(results_dir, fit_results, fit_dict, final_ring, orm_model, c_bpms, chi2_history, delta_chi2_history, blocks, save_fit_dict, *, initial_chi2=None, runtime_seconds=None, resume_mapping=None, iteration_metrics=None, response_matrix_calculator=None, response_matrix_backend_calculator=None, normal_quad_jacobian=None, analytical_implementation="vectorized", analytical_dispersion_calculator=None, skew_analytical_implementation="vectorized", skew_analytical_dispersion_calculator=None, skew_analytical_dispersion_worker="legacy_full_orm", calculator_trace=None):
     import numpy as np
 
+    invalidate_continuation(results_dir)
     files = []
     initial_orm = results_dir / "model_orm_initial.h5"
     if initial_orm.exists():
@@ -1489,15 +1498,19 @@ def _save_outputs(results_dir, fit_results, fit_dict, final_ring, orm_model, c_b
     }, indent=2), encoding="utf-8")
     files.append(str(summary))
     try:
-        import at
         lattice = results_dir / "final_lattice.mat"
-        at.save_lattice(final_ring, str(lattice))
+        save_continuation_lattice(final_ring, lattice)
         files.append(str(lattice))
-        resume_lattice = results_dir / "ring_pyloco.mat"
-        at.save_lattice(final_ring, str(resume_lattice))
-        files.append(str(resume_lattice))
     except Exception:
-        pass
+        if getattr(final_ring, "_loco_continuation", None) is not None:
+            raise
+        return files
+    resume_lattice = results_dir / "ring_pyloco.mat"
+    save_continuation_lattice(final_ring, resume_lattice, metadata=True)
+    files.append(str(resume_lattice))
+    metadata = results_dir / METADATA_FILE
+    if metadata.is_file():
+        files.append(str(metadata))
     return files
 
 

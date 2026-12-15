@@ -88,6 +88,7 @@ from pyLOCO.machine_mapping import (is_document as is_machine_mapping,
     retain_loaded_magnet_rows,
     pyaml_configuration_inventory, reconcile_configured)
 
+from pyLOCO.continuation import read_continuation_metadata
 from .backend import LocoRunError, LocoRunRequest, LocoRunResult, run_loco_request, _load_bad_bpm_positions, _load_measurements
 from .machine_detection import detect_machine_elements
 from .measurement_metadata import IMPORT_HINTS, inspect_measurement_metadata, measurement_display_fields
@@ -7828,6 +7829,10 @@ class MainWindow(QMainWindow):
             return f"Saved completion metadata cannot be read: {exc}"
         if not summary.get("completed_utc"):
             return "The saved result is not marked as a completed FIT run."
+        try:
+            read_continuation_metadata(results_dir)
+        except (OSError, ValueError, TypeError) as exc:
+            return f"Saved continuation state cannot be verified: {exc}"
         return ""
 
     def _continuation_compatibility_error(self, results_dir: Path) -> str:

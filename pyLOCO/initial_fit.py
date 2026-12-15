@@ -30,7 +30,7 @@ def build_initial_fit_parameters(
     quads_ords, CMstep, quad_individuals=False,
     skew_individuals=True,
     tilt_individuals=True, skew_ords=None, rfStep=None, quads_tilt=None,
-    config=None, *, _initial_vector=None, _legacy_tilt_defaults=False,
+    config=None, *, _initial_vector=None, _resume_values=None,
 ):
     """Resolve the native parameter layout and initial values."""
     order = tuple(_cfg_get(config, "block_order", None) or BLOCK_ORDER)
@@ -75,10 +75,11 @@ def build_initial_fit_parameters(
             blocks[name] = slice(cursor, cursor + sizes[name])
             cursor += sizes[name]
 
+    resumed = _resume_values(blocks) if _resume_values is not None else {}
     if _initial_vector is not None:
         conflicts = [
             name for name in blocks
-            if name in overrides or policies[name] != DEFAULT_INIT_POLICY[name]
+            if name in resumed or name in overrides or policies[name] != DEFAULT_INIT_POLICY[name]
         ]
         if conflicts:
             raise ValueError(
@@ -89,6 +90,10 @@ def build_initial_fit_parameters(
             raise ValueError(f"Initial fit vector has {vector.size} values; expected {cursor}.")
     else:
         def resolve(name, length):
+            if name in resumed:
+                if name in overrides or policies[name] != DEFAULT_INIT_POLICY[name]:
+                    raise ValueError(f"Saved parameter block {name!r} conflicts with explicit initialization.")
+                return resumed[name]
             if name in overrides:
                 value = overrides[name]
                 if callable(value):
@@ -103,7 +108,7 @@ def build_initial_fit_parameters(
                 elif policy in ("zeros", "tilts:zeros"):
                     value = 0.0
                 elif policy == "tilts:attr" and name == "quads_tilt":
-                    if _legacy_tilt_defaults or _tilt_settings(config)[2] == "add":
+                    if _tilt_settings(config)[2] == "add":
                         value = 0.0
                     else:
                         reference = _tilt_reference(ring, tilt_groups, config)
