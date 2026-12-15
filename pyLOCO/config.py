@@ -52,8 +52,8 @@ DEFAULT_INIT_POLICY: Dict[str, str] = {
     "HCMEnergyShift": "zeros",
     "VCMEnergyShift": "zeros",
     "delta_rf": "rfstep",
-    "quads": "quads:K",
-    "skew_quads": "zeros",
+    "quads": "quads:attr",
+    "skew_quads": "quads:attr",
     "quads_tilt": "tilts:zeros",
 }
 

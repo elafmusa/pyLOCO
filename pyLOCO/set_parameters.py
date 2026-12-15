@@ -45,56 +45,6 @@ def _set_attr_value(elem: Any, attr_name: str, value: float, index: Optional[int
 
 
 # ---------- attribute-based corrections ----------
-def _resolve_attr_for_block(block: str, config: Optional[object]) -> Tuple[str, Optional[int]]:
-    """Return (attr_name, index_or_None) for a logical block from FitInitConfig."""
-    if block == "quads":
-        raw = _cfg_get(config, "quads_attr", "PolynomB")
-        idx = _cfg_get(config, "quads_attr_index", 1)  # default to PolynomB[1]
-    elif block == "skew_quads":
-        raw = _cfg_get(config, "skew_attr", "PolynomA")
-        idx = _cfg_get(config, "skew_attr_index", 1)
-    else:
-        raw, idx = "PolynomB", 1
-
-    name, idx_in_raw = _parse_attr_and_index(raw)
-    if idx_in_raw is not None:
-        idx = idx_in_raw
-    return name, idx
-
-
-def _resolve_attr_for_block(block: str, config: Optional[object]) -> tuple[str, Optional[int]]:
-    if block == "quads":
-        spec = _cfg_get(config, "quads_attr", "PolynomB[1]")
-        idx  = _cfg_get(config, "quads_attr_index", None)
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomB", 1)
-    elif block == "skew_quads":
-        spec = _cfg_get(config, "skew_attr", "PolynomA[1]")
-        idx  = _cfg_get(config, "skew_attr_index", None)
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomA", 1)
-    else:
-        # sensible default
-        spec = "PolynomB[1]"
-        idx  = None
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomB", 1)
-
-    if idx_from_spec is not None:
-        idx = idx_from_spec
-    return name, idx
-
-
-def _resolve_attr_for_block_read(block: str, cfg) -> tuple[str, Optional[int]]:
-    if block == "skew_quads":
-        spec = _cfg_get(cfg, "skew_attr", "PolynomA[1]")
-        idx  = _cfg_get(cfg, "skew_attr_index", None)
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomA", 1)
-    else:
-        spec = _cfg_get(cfg, "quads_attr", "PolynomB[1]")
-        idx  = _cfg_get(cfg, "quads_attr_index", None)
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomB", 1)
-
-    return name, (idx_from_spec if idx_from_spec is not None else idx)
-
-
 def set_correction(
     ring,
     r: Sequence[float],
@@ -336,50 +286,31 @@ def _get_attr_scalar(
         raise IndexError(f"Index {idx} out of range for '{attr_name}' (size {arr.size}).")
     return float(arr[idx])
 
-def _resolve_attr_for_block_read(
-    block: str,
-    cfg
-) -> Tuple[str, Optional[int]]:
-    """
-    Decide which attribute+index to read for a block using config.
-    Defaults: quads -> PolynomB[1]; skew_quads -> PolynomA[1].
-    """
-    if block == "skew_quads":
-        spec = _cfg_get(cfg, "skew_attr", "PolynomB[1]")
-        idx  = _cfg_get(cfg, "skew_attr_index", None)
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomB", 1)
-        return name, (idx_from_spec if idx_from_spec is not None else idx)
-    else:  # "quads"
-        spec = _cfg_get(cfg, "quads_attr", "PolynomB[1]")
-        idx  = _cfg_get(cfg, "quads_attr_index", None)
-        name, idx_from_spec = _parse_attr_and_index(spec, "PolynomB", 1)
-        return name, (idx_from_spec if idx_from_spec is not None else idx)
+def _resolve_attr_for_block(block: str, config) -> Tuple[str, Optional[int]]:
+    """Resolve the same field for initialization, differentiation and updates."""
+    prefix, default = ("skew", "PolynomA") if block == "skew_quads" else ("quads", "PolynomB")
+    return _parse_attr_and_index(
+        _cfg_get(config, f"{prefix}_attr", default), default,
+        _cfg_get(config, f"{prefix}_attr_index", 1),
+    )
 
 
-def _initial_values_for_block(ring, ords, *, block: str, individuals: bool, config=None):
-    """
-    ords: list[int] (individuals) or list[list[int]] (families)
-    block: 'quads' or 'skew_quads'
-    config is your FitInitConfig (so we can read quads_attr / skew_attr & indices)
-    """
-    # decide which attribute to read from config
-    if block == "skew_quads":
-        attr_spec = getattr(config, "skew_attr", "PolynomB[1]")
-        default = ("PolynomB", 1)
-    else:
-        attr_spec = getattr(config, "quads_attr", "PolynomB[1]")
-        default = ("PolynomB", 1)
+# Retain the reader name used by the numerical and analytical Jacobians.
+_resolve_attr_for_block_read = _resolve_attr_for_block
 
-    attr_name, attr_idx = _parse_attr_and_index(attr_spec, *default)
 
-    vals = []
-    if individuals:
-        # ords = [i, j, k, ...]
-        for i in ords:
-            vals.append(_get_attr_scalar(ring[int(i)], attr_name, attr_idx))
-    else:
-        # ords = [[i1,i2,...], [j1,j2,...], ...]  -> take representative of each family
-        for fam in ords:
-            i0 = int(fam[0]) if hasattr(fam, "__iter__") else int(fam)
-            vals.append(_get_attr_scalar(ring[i0], attr_name, attr_idx))
-    return vals
+def _family_members(group):
+    """Treat a scalar family entry as a one-element family."""
+    return [int(group)] if np.ndim(group) == 0 else [int(i) for i in group]
+
+
+def _initial_values_for_block(ring, ords, *, block: str, individuals: bool, config=None, field=None):
+    """Read each individual element or the representative of each explicit family."""
+    attr, index = _resolve_attr_for_block(block, config) if field is None else field
+    groups = ([int(i)] for i in ords) if individuals else map(_family_members, ords)
+    values = []
+    for group in groups:
+        if not group:
+            raise ValueError(f"Empty magnetic parameter group in {block}.")
+        values.append(_get_attr_scalar(ring[group[0]], attr, index))
+    return np.asarray(values, dtype=float)

@@ -9,12 +9,12 @@ import json
 import copy
 from .initial_fit import build_initial_fit_parameters
 from .set_parameters import set_correction, set_correction_tilt, _get_attr_scalar, _initial_values_for_block, \
-    _resolve_attr_for_block_read
+    _resolve_attr_for_block_read, _family_members
 import os
 import h5py
 import multiprocessing as mp
 from multiprocessing import shared_memory
-from .config import RMConfig, FitInitConfig, get_mcf, fixed_parameters
+from .config import BLOCK_ORDER, RMConfig, FitInitConfig, _cfg_get, get_mcf, fixed_parameters
 from .parallel import available_worker_count
 from .response_matrix import calculate_rf_response, response_matrix
 import time
@@ -1914,6 +1914,7 @@ def calculate_quads_jacobian(
     try:
         quad_args = []
         fit_cfg_dict = fit_cfg.__dict__.copy()
+        fit_cfg_dict.pop("init", None)  # Initializers have already run in the parent.
         for quad_index in quads_ind:
             quad_args.append((
                 quad_index, ring, dkick, used_cor_ind, bpm_indexes, dk,
@@ -6095,6 +6096,34 @@ def pyloco(
     if fit_cfg is None:
         fit_cfg = FitInitConfig(fit_list=fit_list, CMstep=CMstep, rfStep=rfStep,
                                 individuals=quad_individuals)
+    if tuple(_cfg_get(fit_cfg, "block_order", None) or BLOCK_ORDER) != BLOCK_ORDER:
+        raise ValueError("pyloco requires the canonical FitInitConfig.block_order.")
+    def magnetic_ordinals(name, ords, individuals, calculator):
+        if ords is None or (not continue_from_previous and name not in fit_list):
+            return []
+        if name not in fit_list:
+            return ords  # Preserve continuation's existing input handling.
+        if individuals:
+            ords = [i for selection in ords for i in _family_members(selection)]
+        else:
+            ords = [_family_members(group) for group in ords]
+        if not continue_from_previous and str(calculator).strip().lower() == "analytical":
+            attr, index = _resolve_attr_for_block_read(name, fit_cfg)
+            allowed = (("PolynomB", 1), ("K", None), ("K", 1)) if name == "quads" else (("PolynomA", 1),)
+            if (attr, index) not in allowed:
+                expected = "PolynomB[1] or K" if name == "quads" else "PolynomA[1]"
+                raise ValueError(f"Analytical {name} Jacobian requires {expected}; got {attr}[{index}].")
+            if name == "skew_quads":
+                indices = ords if individuals else [i for group in ords for i in group]
+                for i in indices:
+                    element = ring[i]
+                    if any(not np.allclose(getattr(element, field, np.eye(6)), np.eye(6), rtol=0, atol=1e-14)
+                           for field in ("R1", "R2")):
+                        raise ValueError("Analytical skew Jacobian does not support rotated skew quadrupoles.")
+        return ords
+
+    quads_ords = magnetic_ordinals("quads", quads_ords, quad_individuals, quad_jacobian_calculator)
+    skew_ords = magnetic_ordinals("skew_quads", skew_ords, skew_individuals, skew_jacobian_calculator)
     if CMstep is not None:
         CMstep = [np.asarray(step, dtype=float).copy() for step in CMstep]
     if continue_from_previous:
@@ -6133,40 +6162,11 @@ def pyloco(
     )
 
 
-    quads_fit, _ = build_initial_fit_parameters(
-    ring=ring,
-    fit_list=["quads"],
-    nHBPM=nHBPM,
-    nVBPM=nVBPM,
-    nHorCOR=nHorCOR,
-    nVerCOR=nVerCOR,
-    quads_ords=quads_ords,
-    skew_ords=skew_ords,
-    quads_tilt=quads_tilt_ind,
-    CMstep=CMstep,
-    rfStep=rfStep,
-    quad_individuals=quad_individuals,
-    skew_individuals=skew_individuals,
-    tilt_individuals=tilt_individuals,
-    config=fit_cfg,
+    quads_fit = _initial_values_for_block(
+        ring, quads_ords, block="quads", individuals=quad_individuals, config=fit_cfg,
     )
-
-    skew_quads_fit, _ = build_initial_fit_parameters(
-        ring=ring,
-        fit_list=["skew_quads"],
-        nHBPM=nHBPM,
-        nVBPM=nVBPM,
-        nHorCOR=nHorCOR,
-        nVerCOR=nVerCOR,
-        quads_ords=quads_ords,
-        skew_ords=skew_ords,
-        quads_tilt=quads_tilt_ind,
-        CMstep=CMstep,
-        rfStep=rfStep,
-        quad_individuals=quad_individuals,
-        skew_individuals=skew_individuals,
-        tilt_individuals=tilt_individuals,
-        config=fit_cfg,
+    skew_quads_fit = _initial_values_for_block(
+        ring, skew_ords, block="skew_quads", individuals=skew_individuals, config=fit_cfg,
     )
 
     iOut_coupled_persistent = np.array([], dtype=int)
@@ -6226,48 +6226,28 @@ def pyloco(
         if "VCMEnergyShift" not in fit_list:
             VCMEnergyShift = np.zeros(nVerCOR)
 
-    if inetial_fit_parameters is None and (not continue_from_previous or not previous_fit_dict):
-        inetial_fit_parameters, blocks = build_initial_fit_parameters(
-            ring=ring,
-            fit_list=fit_list,
-            nHBPM=nHBPM, nVBPM=nVBPM, nHorCOR=nHorCOR, nVerCOR=nVerCOR,
-            quads_ords=quads_ords, skew_ords=skew_ords, quads_tilt=quads_tilt_ind,
-            CMstep=CMstep, rfStep=rfStep,
-            quad_individuals=quad_individuals,
-            skew_individuals=skew_individuals,
-            tilt_individuals=tilt_individuals,
-            config=fit_cfg,
-            )
-    # elif continue_from_previous and previous_fit_results is not None:
-    #     inetial_fit_parameters = np.asarray(previous_fit_results[-1]).copy()
-    elif continue_from_previous and previous_fit_dict is not None:
-        print("[pyloco] Building initial vector from previous stage...")
+    # Preserve dictionary-resume precedence. Resume reconciliation is separate
+    # from the fresh-fit initialization and physical synchronization below.
+    resume_dictionary = continue_from_previous and bool(previous_fit_dict)
+    inetial_fit_parameters, blocks = build_initial_fit_parameters(
+        ring=ring, fit_list=fit_list,
+        nHBPM=nHBPM, nVBPM=nVBPM, nHorCOR=nHorCOR, nVerCOR=nVerCOR,
+        quads_ords=quads_ords, skew_ords=skew_ords, quads_tilt=quads_tilt_ind,
+        CMstep=CMstep, rfStep=rfStep, quad_individuals=quad_individuals,
+        skew_individuals=skew_individuals, tilt_individuals=tilt_individuals,
+        config=fit_cfg, _initial_vector=None if resume_dictionary else inetial_fit_parameters,
+    )
+    missing = set(fit_list) - blocks.keys()
+    if missing:
+        raise ValueError(f"No parameters available for selected blocks: {', '.join(sorted(missing))}.")
+    if resume_dictionary:
         last_fit = last_by_sorted_key(previous_fit_dict)
-
-        # Build new vector with the current fit_list structure
-        inetial_fit_parameters, blocks = build_initial_fit_parameters(
-            ring=ring,
-            fit_list=fit_list,
-            nHBPM=nHBPM, nVBPM=nVBPM, nHorCOR=nHorCOR, nVerCOR=nVerCOR,
-            quads_ords=quads_ords, skew_ords=skew_ords, quads_tilt=quads_tilt_ind,
-            CMstep=CMstep, rfStep=rfStep,
-            quad_individuals=quad_individuals,
-            skew_individuals=skew_individuals,
-            tilt_individuals=tilt_individuals,
-            config=fit_cfg,
-        )
-
-        # Overwrite any parameters that were fitted before
-        for key in fit_list:
-            if key in last_fit and key in blocks:
-                print(f"[pyloco] Restoring previous values for {key}...")
-                arr = np.asarray(last_fit[key]).ravel()
-                sl = blocks[key]  # use the slice directly
+        for key, sl in blocks.items():
+            if key in last_fit:
+                arr = np.asarray(last_fit[key], dtype=float).ravel()
                 expected = sl.stop - sl.start
-                if arr.size != expected:
-                    raise ValueError(
-                        f"Previous block {key!r} has {arr.size} values; expected {expected}"
-                    )
+                if arr.size != expected or not np.isfinite(arr).all():
+                    raise ValueError(f"Previous block {key!r} must contain {expected} finite values.")
                 inetial_fit_parameters[sl] = arr
 
     if (continue_from_previous and previous_fit_results is not None
@@ -6281,24 +6261,136 @@ def pyloco(
             )
         inetial_fit_parameters = previous_vector.copy()
 
-    inetial_fit_parameters = np.asarray(inetial_fit_parameters).ravel()
     current_fit_parameters = inetial_fit_parameters.copy()
 
     if constraint_cfg is not None:
-        if "blocks" not in locals():
-            _, blocks = build_initial_fit_parameters(
-                ring=ring, fit_list=fit_list,
-                nHBPM=nHBPM, nVBPM=nVBPM,
-                nHorCOR=nHorCOR, nVerCOR=nVerCOR,
-                quads_ords=quads_ords, skew_ords=skew_ords,
-                quads_tilt=quads_tilt_ind, CMstep=CMstep, rfStep=rfStep,
-                quad_individuals=quad_individuals,
-                skew_individuals=skew_individuals,
-                tilt_individuals=tilt_individuals, config=fit_cfg,
-            )
         _preflight_constraint_configuration(
             current_fit_parameters.size, blocks, fit_list, constraint_cfg
         )
+
+    if not continue_from_previous:
+        # Tilt still uses its existing initialization until its transform and
+        # derivative semantics can be changed together.
+        physical = build_full_fit_state(
+            hbpm_gain=hbpm_gain, vbpm_gain=vbpm_gain,
+            hbpm_coupling=hbpm_coupling, vbpm_coupling=vbpm_coupling,
+            HCMCoupling=HCMCoupling, VCMCoupling=VCMCoupling,
+            HCMEnergyShift=HCMEnergyShift, VCMEnergyShift=VCMEnergyShift,
+            rfStep=np.nan if rfStep is None else rfStep, quads=quads_fit, skew_quads=skew_quads_fit,
+            quads_tilt=deltaqt, CMstep=CMstep,
+        )
+        initial = {
+            name: current_fit_parameters[span]
+            for name, span in blocks.items() if name != "quads_tilt"
+        }
+        changed = {
+            name: values for name, values in initial.items()
+            if not np.array_equal(values, np.atleast_1d(physical[name]))
+        }
+        magnetic = {}
+        magnetic_changes = {}
+        fields = set()
+        for name, ords, individuals in (
+            ("quads", quads_ords, quad_individuals),
+            ("skew_quads", skew_ords, skew_individuals),
+        ):
+            if name not in initial:
+                continue
+            attr, index = _resolve_attr_for_block_read(name, fit_cfg)
+            field = {"K": ("PolynomB", 1), "Ks": ("PolynomA", 1)}.get(attr, (attr, index))
+            groups = ([i] for i in ords) if individuals else ords
+            for parameter, (group, value) in enumerate(zip(groups, initial[name])):
+                members = [(int(i), *field) for i in group]
+                if not members or len(set(members)) != len(members) or fields.intersection(members):
+                    raise ValueError(f"Empty or overlapping magnetic parameter group in {name}: {members}.")
+                fields.update(members)
+                for i in group:
+                    old = _get_attr_scalar(ring[int(i)], attr, index)
+                    if old != value:
+                        magnetic[name] = initial[name]
+                        magnetic_changes.setdefault(name, []).append((parameter, i, field, old, value))
+        changed.update(magnetic)
+        if magnetic:
+            # LM has always left the caller's lattice untouched. GN still
+            # updates the supplied lattice in place, including its initial state.
+            if algorithm.lower() == "lm":
+                ring = copy.deepcopy(ring)
+            _apply_fit_to_ring(
+                ring, magnetic, quads_ords, quads_tilt_ind, skew_ords,
+                quad_individuals, skew_individuals, tilt_individuals, fit_cfg,
+            )
+
+        quads_fit = initial.get("quads", quads_fit)
+        skew_quads_fit = initial.get("skew_quads", skew_quads_fit)
+        hbpm_gain = initial.get("hbpm_gain", hbpm_gain)
+        vbpm_gain = initial.get("vbpm_gain", vbpm_gain)
+        hbpm_coupling = initial.get("hbpm_coupling", hbpm_coupling)
+        vbpm_coupling = initial.get("vbpm_coupling", vbpm_coupling)
+        CMstep = [initial.get("hcor_cal", CMstep[0]), initial.get("vcor_cal", CMstep[1])]
+        HCMCoupling = initial.get("hcor_coupling", HCMCoupling)
+        VCMCoupling = initial.get("vcor_coupling", VCMCoupling)
+        HCMEnergyShift = initial.get("HCMEnergyShift", HCMEnergyShift)
+        VCMEnergyShift = initial.get("VCMEnergyShift", VCMEnergyShift)
+        if "delta_rf" in initial:
+            rfStep = float(initial["delta_rf"][0])
+        if changed:
+            labels = {
+                "hbpm_gain": ("Horizontal BPM gains", "dimensionless"),
+                "vbpm_gain": ("Vertical BPM gains", "dimensionless"),
+                "hbpm_coupling": ("Horizontal BPM mixing", "dimensionless"),
+                "vbpm_coupling": ("Vertical BPM mixing", "dimensionless"),
+                "hcor_cal": ("Horizontal corrector calibration", "rad"),
+                "vcor_cal": ("Vertical corrector calibration", "rad"),
+                "hcor_coupling": ("Horizontal corrector mixing", "dimensionless"),
+                "vcor_coupling": ("Vertical corrector mixing", "dimensionless"),
+                "HCMEnergyShift": ("Horizontal corrector energy shifts", "relative momentum"),
+                "VCMEnergyShift": ("Vertical corrector energy shifts", "relative momentum"),
+                "delta_rf": ("Model RF excitation separation", "Hz"),
+                "quads": ("Normal quadrupole strengths", None),
+                "skew_quads": ("Skew quadrupole strengths", None),
+            }
+            lines = [
+                "[pyLOCO] Initial model preparation:",
+                "The specified initial fitting parameters differ from the current model values:",
+            ]
+            for name, values in changed.items():
+                label, unit = labels[name]
+                if name in magnetic_changes:
+                    entries = magnetic_changes[name]
+                    count = len({entry[0] for entry in entries})
+                    suffix = f"; {len(entries)} affected lattice elements"
+                    if LOGGER.isEnabledFor(logging.DEBUG):
+                        for _, i, (attr, index), old, new in entries[:12]:
+                            element = ring[i]
+                            unit = (f"m^-{index + int(element.Length > 0)}"
+                                    if attr in ("PolynomA", "PolynomB") else "native attribute units")
+                            LOGGER.debug("Initial %s: %s (ordinal %s) %s[%s]: %s -> %s %s",
+                                         name, element.FamName, i, attr, index, old, new, unit)
+                else:
+                    old = np.atleast_1d(physical[name])
+                    indices = np.flatnonzero(old != values)
+                    count, suffix = len(indices), ""
+                    if LOGGER.isEnabledFor(logging.DEBUG):
+                        if "bpm" in name:
+                            ordinals = used_bpms_ords
+                        elif name.startswith(("hcor", "HCM")):
+                            ordinals = used_cor_ords[0]
+                        elif name.startswith(("vcor", "VCM")):
+                            ordinals = used_cor_ords[1]
+                        else:
+                            ordinals = None
+                        for i in indices[:12]:
+                            identity = (f"{ring[ordinals[i]].FamName} (ordinal {ordinals[i]})"
+                                        if ordinals is not None else "RF excitation")
+                            LOGGER.debug("Initial %s: %s: %s -> %s %s", name, identity, old[i], values[i], unit)
+                lines.append(f"- {label} ({name}): {count} changed fitting parameters{suffix}")
+            lines.extend((
+                "The working model has been updated before calculating the first model ORM, residual and Jacobian.",
+                "The measured ORM and measurement excitation steps remain unchanged.",
+            ))
+            message = "\n".join(lines)
+            print(message)
+            progress.emit("model_preparation", 0.02, message)
 
     p_initial = inetial_fit_parameters.copy()
     delta_chi2_history = []
