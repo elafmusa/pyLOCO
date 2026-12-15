@@ -18,7 +18,7 @@ packages = ["pyLOCO"]
 
 [project]
 name = "accelerator-pyloco"
-version = "0.4.2"
+version = "0.4.3"
 description = "Python implementation of Linear Optics from Closed Orbits (LOCO) for accelerator optics measurement and correction."
 readme = "README.md"
 
