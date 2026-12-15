@@ -23,6 +23,6 @@ try:
     __version__ = tomllib.loads(_pyproject.read_text())["project"]["version"]
 except (OSError, KeyError, ValueError):
     try:
-        __version__ = version("pyLOCO")
+        __version__ = version("accelerator-pyloco")
     except PackageNotFoundError:
         __version__ = "unknown"

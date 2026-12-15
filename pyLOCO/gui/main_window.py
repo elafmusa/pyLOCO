@@ -88,6 +88,7 @@ from pyLOCO.machine_mapping import (is_document as is_machine_mapping,
     retain_loaded_magnet_rows,
     pyaml_configuration_inventory, reconcile_configured)
 
+from pyLOCO.continuation import read_continuation_metadata
 from .backend import LocoRunError, LocoRunRequest, LocoRunResult, run_loco_request, _load_bad_bpm_positions, _load_measurements
 from .machine_detection import detect_machine_elements
 from .measurement_metadata import IMPORT_HINTS, inspect_measurement_metadata, measurement_display_fields
@@ -2566,7 +2567,7 @@ class MainWindow(QMainWindow):
         self.params_init_policy.setPlaceholderText("Uses DEFAULT_INIT_POLICY unless overridden")
         self.params_init_policy.setToolTip(
             "Advanced Python-literal dictionary. Supported values: ones, zeros, cmstep:h, cmstep:v, "
-            "rfstep, quads:K, quads:attr, quads:Attribute[index], and tilts:zeros."
+            "rfstep, quads:K, quads:attr, quads:Attribute[index], tilts:attr, and tilts:zeros."
         )
         self.params_init_policy.hide()
         self.params_init_policy_summary = QLabel("Built-in defaults")
@@ -4048,7 +4049,8 @@ class MainWindow(QMainWindow):
             ("Start at 1", "ones"), ("Start at 0", "zeros"),
             ("Horizontal corrector kick steps", "cmstep:h"), ("Vertical corrector kick steps", "cmstep:v"),
             ("Configured total RF separation", "rfstep"), ("Values from lattice K", "quads:K"),
-            ("Configured lattice attribute", "quads:attr"), ("Zero tilt", "tilts:zeros"),
+            ("Configured lattice attribute", "quads:attr"),
+            ("Existing roll (absolute) or zero (relative)", "tilts:attr"), ("Zero tilt", "tilts:zeros"),
         )
         policy_combos = {}
         for row, key in enumerate(BLOCK_ORDER):
@@ -4073,7 +4075,7 @@ class MainWindow(QMainWindow):
                 if not isinstance(value, dict): raise ValueError("Policy configuration must be a dictionary.")
                 unknown = sorted(set(value) - set(BLOCK_ORDER))
                 if unknown: raise ValueError(f"Unsupported policy key: {unknown[0]}")
-                allowed = {"ones", "zeros", "cmstep:h", "cmstep:v", "rfstep", "quads:K", "quads:attr", "tilts:zeros"}
+                allowed = {"ones", "zeros", "cmstep:h", "cmstep:v", "rfstep", "quads:K", "quads:attr", "tilts:attr", "tilts:zeros"}
                 invalid = [item for item in value.values() if item not in allowed and not (isinstance(item, str) and item.startswith("quads:") and len(item) > 6)]
                 if invalid: raise ValueError(f"Unsupported initialization policy: {invalid[0]!r}")
             except (SyntaxError, ValueError) as exc:
@@ -7827,6 +7829,10 @@ class MainWindow(QMainWindow):
             return f"Saved completion metadata cannot be read: {exc}"
         if not summary.get("completed_utc"):
             return "The saved result is not marked as a completed FIT run."
+        try:
+            read_continuation_metadata(results_dir)
+        except (OSError, ValueError, TypeError) as exc:
+            return f"Saved continuation state cannot be verified: {exc}"
         return ""
 
     def _continuation_compatibility_error(self, results_dir: Path) -> str:
