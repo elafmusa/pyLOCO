@@ -54,7 +54,7 @@ DEFAULT_INIT_POLICY: Dict[str, str] = {
     "delta_rf": "rfstep",
     "quads": "quads:attr",
     "skew_quads": "quads:attr",
-    "quads_tilt": "tilts:zeros",
+    "quads_tilt": "tilts:attr",
 }
 
 

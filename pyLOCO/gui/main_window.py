@@ -2566,7 +2566,7 @@ class MainWindow(QMainWindow):
         self.params_init_policy.setPlaceholderText("Uses DEFAULT_INIT_POLICY unless overridden")
         self.params_init_policy.setToolTip(
             "Advanced Python-literal dictionary. Supported values: ones, zeros, cmstep:h, cmstep:v, "
-            "rfstep, quads:K, quads:attr, quads:Attribute[index], and tilts:zeros."
+            "rfstep, quads:K, quads:attr, quads:Attribute[index], tilts:attr, and tilts:zeros."
         )
         self.params_init_policy.hide()
         self.params_init_policy_summary = QLabel("Built-in defaults")
@@ -4048,7 +4048,8 @@ class MainWindow(QMainWindow):
             ("Start at 1", "ones"), ("Start at 0", "zeros"),
             ("Horizontal corrector kick steps", "cmstep:h"), ("Vertical corrector kick steps", "cmstep:v"),
             ("Configured total RF separation", "rfstep"), ("Values from lattice K", "quads:K"),
-            ("Configured lattice attribute", "quads:attr"), ("Zero tilt", "tilts:zeros"),
+            ("Configured lattice attribute", "quads:attr"),
+            ("Existing roll (absolute) or zero (relative)", "tilts:attr"), ("Zero tilt", "tilts:zeros"),
         )
         policy_combos = {}
         for row, key in enumerate(BLOCK_ORDER):
@@ -4073,7 +4074,7 @@ class MainWindow(QMainWindow):
                 if not isinstance(value, dict): raise ValueError("Policy configuration must be a dictionary.")
                 unknown = sorted(set(value) - set(BLOCK_ORDER))
                 if unknown: raise ValueError(f"Unsupported policy key: {unknown[0]}")
-                allowed = {"ones", "zeros", "cmstep:h", "cmstep:v", "rfstep", "quads:K", "quads:attr", "tilts:zeros"}
+                allowed = {"ones", "zeros", "cmstep:h", "cmstep:v", "rfstep", "quads:K", "quads:attr", "tilts:attr", "tilts:zeros"}
                 invalid = [item for item in value.values() if item not in allowed and not (isinstance(item, str) and item.startswith("quads:") and len(item) > 6)]
                 if invalid: raise ValueError(f"Unsupported initialization policy: {invalid[0]!r}")
             except (SyntaxError, ValueError) as exc:

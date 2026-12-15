@@ -9,7 +9,7 @@ import json
 import copy
 from .initial_fit import build_initial_fit_parameters
 from .set_parameters import set_correction, set_correction_tilt, _get_attr_scalar, _initial_values_for_block, \
-    _resolve_attr_for_block_read, _family_members
+    _resolve_attr_for_block_read, _family_members, _apply_tilts, _set_R_mats, _tilt_groups, _tilt_reference, _tilt_settings
 import os
 import h5py
 import multiprocessing as mp
@@ -601,7 +601,7 @@ def compute_delta_chi2(
     iNoCoupling_chi, iOut_coupled,
     J_,
     response_matrix_calculator="Linear", Frequency=None, HarmNumber=None,
-    fixedpathlength=False, energy_shift_dispersion=None, remove_coupling_=True,
+    fixedpathlength=False, energy_shift_dispersion=None, remove_coupling_=True, tilt_reference=None,
 ):
     """
     MATLAB-equivalent Δχ² per fit parameter
@@ -680,6 +680,7 @@ def compute_delta_chi2(
             includeDispersion=includeDispersion,
             response_matrix_calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
             fixedpathlength=fixedpathlength,
+            tilt_reference=tilt_reference,
         )
 
         # Compute ORM
@@ -3565,6 +3566,7 @@ def calculate_quads_tilt_jacobian(
         quad_args = []
 
         fit_cfg_dict = fit_cfg.__dict__.copy()
+        fit_cfg_dict.pop("init", None)  # Initializers have already run in the parent.
 
         for i, quad_index in enumerate(quads_ind):
 
@@ -4348,268 +4350,56 @@ def generating_quads_tilt_response_matrices(
         includeDispersion,
         Frequency=None, HarmNumber=None, CAVords=None, fixedpathlength=False, orm_calculator="Linear",
 ):
-    logs = []
-
-    # -------------------------------------------------------------
-    # Build group
-    # -------------------------------------------------------------
-    group = (
-        [int(quad_index)]
-        if np.isscalar(quad_index)
-        else [int(q) for q in quad_index]
+    group = _family_members(quad_index)
+    entrance, exit, _ = _tilt_settings(fit_cfg)
+    reference = _tilt_reference(ring, [group], fit_cfg)
+    missing = object()
+    transforms = {
+        (i, attr): getattr(ring[i], attr, missing)
+        for i in group for attr in (entrance, exit)
+    }
+    delta_local = np.array([1e-6 if delta_init is None else np.asarray(delta_init).ravel()[0]], dtype=float)
+    cfg = RMConfig(
+        dkick=dkick, bpm_ords=bpm_indexes, cm_ords=cor_indexes,
+        HCMCoupling=HCMCoupling, VCMCoupling=VCMCoupling, includeDispersion=includeDispersion,
+        rfStep=rf_step, Frequency=Frequency, HarmNumber=HarmNumber, cav_ords=CAVords,
+        fixedpathlength=fixedpathlength, calculator=orm_calculator,
     )
+    logs = []
+    RMSGoal, RMSTol = 1e-6, 10.0
+    for attempt in range(1, 21):
+        step = delta_local.item()
+        try:
+            for i, angle in reference.items():
+                _set_R_mats(ring[i], entrance, exit, angle + step)
+            C_measured = G_C @ response_matrix(ring, config=cfg)
+        finally:
+            for (i, attr), value in transforms.items():
+                if value is missing:
+                    if hasattr(ring[i], attr):
+                        delattr(ring[i], attr)
+                else:
+                    setattr(ring[i], attr, value)
 
-    # -------------------------------------------------------------
-    # Individual vs family handling
-    # -------------------------------------------------------------
-    if individuals:
-
-        correction_indices = group
-        nominal_values = np.asarray(
-            quads_tilt_fit,
-            dtype=float,
-        )
-
-        if delta_init is None:
-            delta_local = np.full(
-                len(group),
-                1e-6,
-                dtype=float,
-            )
-        else:
-            delta_local = np.atleast_1d(
-                delta_init
-            ).astype(float)[:len(group)]
-
-    else:
-
-        correction_indices = [group]
-
-        nominal_values = np.asarray(
-            [np.asarray(quads_tilt_fit).ravel()[0]],
-            dtype=float,
-        )
-
-        if delta_init is None:
-            delta_local = np.asarray(
-                [1e-6],
-                dtype=float,
-            )
-        else:
-            delta_local = np.asarray(
-                [
-                    float(
-                        np.atleast_1d(
-                            delta_init
-                        ).ravel()[0]
-                    )
-                ],
-                dtype=float,
-            )
-
-    # -------------------------------------------------------------
-    # Auto-step settings
-    # -------------------------------------------------------------
-    RMSGoal = 1e-6
-    RMSTol = 10.0
-
-    attempt = 0
-    max_attempts = 20
-
-
-   
-    # -------------------------------------------------------------
-    # Find suitable finite-difference step
-    # -------------------------------------------------------------
-    while True:
-
-        attempt += 1
-
-        # ---------------------------------------------------------
-        # Apply positive tilt perturbation
-        # ---------------------------------------------------------
-        set_correction_tilt(
-            ring,
-            psi_values=nominal_values + delta_local,
-            elem_ind=correction_indices,
-            individuals=individuals,
-            config=fit_cfg,
-        )
-
-        # ---------------------------------------------------------
-        # Calculate perturbed response matrix
-        # ---------------------------------------------------------
-        cfg = RMConfig(
-            dkick=dkick,
-            bpm_ords=bpm_indexes,
-            cm_ords=cor_indexes,
-            HCMCoupling=HCMCoupling,
-            VCMCoupling=VCMCoupling,
-            includeDispersion=includeDispersion,
-            rfStep=rf_step,
-            Frequency=Frequency, HarmNumber=HarmNumber, cav_ords=CAVords,
-            fixedpathlength=fixedpathlength, calculator=orm_calculator,
-        )
-
-        C_measured = response_matrix(
-            ring,
-            config=cfg,
-        )
-
-        C_measured = G_C @ C_measured
-
-        # ---------------------------------------------------------
-        # ORM difference used for automatic step selection
-        # ---------------------------------------------------------
-        if includeDispersion:
-
-            diff = (
-                C_measured[:, :-1]
-                - G_CMODEL[:, :-1]
-            ).ravel(order="F")
-
-        else:
-
-            diff = (
-                C_measured
-                - G_CMODEL
-            ).ravel(order="F")
-
-        RMSDelta = np.sqrt(
-            np.mean(diff ** 2)
-        )
-
-        # ---------------------------------------------------------
-        # Invalid numerical result
-        # ---------------------------------------------------------
-        if (
-            not np.isfinite(RMSDelta)
-            or RMSDelta == 0
-        ):
+        # The adaptive step is based on the transverse columns. The returned
+        # forward derivative includes all columns, as before.
+        difference = C_measured - G_CMODEL
+        transverse = difference[:, :-1] if includeDispersion else difference
+        RMSDelta = np.sqrt(np.mean(transverse.ravel(order="F") ** 2))
+        if not np.isfinite(RMSDelta) or RMSDelta == 0:
             raise ValueError(
                 f"Invalid RMS difference for tilt group {group}: "
-                f"RMSDelta={RMSDelta}, "
-                f"delta={delta_local.tolist()}, "
-                f"attempt={attempt}"
+                f"RMSDelta={RMSDelta}, delta={delta_local.tolist()}, attempt={attempt}"
             )
-
-        
-        # ---------------------------------------------------------
-        # Safety against an infinite auto-step loop
-        # ---------------------------------------------------------
-        if attempt >= max_attempts:
-
-            # Restore nominal tilt before failing
-            set_correction_tilt(
-                ring,
-                psi_values=nominal_values,
-                elem_ind=correction_indices,
-                individuals=individuals,
-                config=fit_cfg,
-            )
-
+        if not auto_correct_delta or RMSGoal / RMSTol <= RMSDelta <= RMSGoal * RMSTol / 3:
+            return difference / step, delta_local, logs
+        if attempt == 20:
             raise RuntimeError(
-                "Tilt auto-delta failed to converge: "
-                f"group={group}, "
-                f"attempts={attempt}, "
-                f"RMSDelta={RMSDelta:.6e}, "
-                f"delta={delta_local.tolist()}"
+                f"Tilt auto-delta failed to converge: group={group}, attempts={attempt}, "
+                f"RMSDelta={RMSDelta}, delta={delta_local.tolist()}"
             )
-
-        # ---------------------------------------------------------
-        # No automatic step correction requested
-        # ---------------------------------------------------------
-        if not auto_correct_delta:
-            break
-
-        # ---------------------------------------------------------
-        # Step too small
-        # ---------------------------------------------------------
-        if RMSDelta < RMSGoal / RMSTol:
-
-            logs.append(
-                f"Group {group}: delta too small; "
-                f"attempt={attempt}; "
-                f"RMS={1000 * RMSDelta:.5g} mm; "
-                f"delta={delta_local.tolist()}"
-            )
-
-            # Restore nominal lattice before changing step
-            set_correction_tilt(
-                ring,
-                psi_values=nominal_values,
-                elem_ind=correction_indices,
-                individuals=individuals,
-                config=fit_cfg,
-            )
-
-            delta_local *= (
-                RMSGoal / RMSDelta
-            )
-
-        # ---------------------------------------------------------
-        # Step too large
-        # ---------------------------------------------------------
-        elif RMSDelta > RMSGoal * RMSTol / 3:
-
-            logs.append(
-                f"Group {group}: delta too large; "
-                f"attempt={attempt}; "
-                f"RMS={1000 * RMSDelta:.5g} mm; "
-                f"delta={delta_local.tolist()}"
-            )
-
-            # Restore nominal lattice before changing step
-            set_correction_tilt(
-                ring,
-                psi_values=nominal_values,
-                elem_ind=correction_indices,
-                individuals=individuals,
-                config=fit_cfg,
-            )
-
-            delta_local *= (
-                RMSGoal / RMSDelta
-            )
-
-        # ---------------------------------------------------------
-        # Step accepted
-        # ---------------------------------------------------------
-        else:
-
-            logs.append(
-                f"Group {group}: delta OK; "
-                f"attempt={attempt}; "
-                f"RMS={1000 * RMSDelta:.5g} mm; "
-                f"delta={delta_local.tolist()}"
-            )
-
-            break
-
-    # -------------------------------------------------------------
-    # Restore nominal lattice
-    # -------------------------------------------------------------
-    set_correction_tilt(
-        ring,
-        psi_values=nominal_values,
-        elem_ind=correction_indices,
-        individuals=individuals,
-        config=fit_cfg,
-    )
-
-    # -------------------------------------------------------------
-    # Final finite-difference step
-    # -------------------------------------------------------------
-    step = delta_local.item()
-
-    # -------------------------------------------------------------
-    # Return Jacobian block
-    # -------------------------------------------------------------
-    return (
-        (C_measured - G_CMODEL) / step,
-        delta_local,
-        logs,
-    )
+        logs.append(f"Group {group}: adjusting tilt step {step:.12e}, RMS={1000 * RMSDelta:.5g} mm")
+        delta_local *= RMSGoal / RMSDelta
 
 
 def calculate_bpm_gain_jacobian(C_model, nHBPM, nVBPM, nHorCOR, nVerCOR, includeDispersion, fit_bpms_coupling):
@@ -5633,6 +5423,7 @@ def _prepare_ring_and_rmconfig(
         hbpm_gain, hbpm_coupling, vbpm_coupling, vbpm_gain,
         HCMEnergyShift, VCMEnergyShift, includeDispersion,
         response_matrix_calculator="Linear", Frequency=None, HarmNumber=None, fixedpathlength=False,
+        tilt_reference=None,
 ):
     """
     Build a *temporary* ring with the trial fit applied, and an RMConfig
@@ -5650,7 +5441,7 @@ def _prepare_ring_and_rmconfig(
     ring_tmp = copy.deepcopy(base_ring)
     _apply_fit_to_ring(ring_tmp, prop, quads_ords, quads_tilt_ind, skew_ords, quad_individuals,
     skew_individuals,
-    tilt_individuals, fit_cfg)
+    tilt_individuals, fit_cfg, tilt_reference=tilt_reference)
 
     dkick_H = np.asarray(prop.get('hcor_cal', CMstep[0]), dtype=float).ravel()
     dkick_V = np.asarray(prop.get('vcor_cal', CMstep[1]), dtype=float).ravel()
@@ -5738,7 +5529,8 @@ def build_full_fit_state(
     }
 
 
-def _apply_fit_to_ring(ring, fit_dict, quads_ords, quads_tilt_ind, skew_ords, quad_individuals,skew_individuals,tilt_individuals, fit_cfg):
+def _apply_fit_to_ring(ring, fit_dict, quads_ords, quads_tilt_ind, skew_ords,
+                       quad_individuals, skew_individuals, tilt_individuals, fit_cfg, *, tilt_reference=None):
     if 'quads' in fit_dict:
         set_correction(ring, np.asarray(fit_dict['quads']).ravel(),
                        quads_ords, individuals=quad_individuals, block='quads', config=fit_cfg)
@@ -5746,8 +5538,8 @@ def _apply_fit_to_ring(ring, fit_dict, quads_ords, quads_tilt_ind, skew_ords, qu
         set_correction(ring, np.asarray(fit_dict['skew_quads']).ravel(),
                        skew_ords, individuals=skew_individuals, block='skew_quads', config=fit_cfg)
     if 'quads_tilt' in fit_dict:
-        set_correction_tilt(ring, np.asarray(fit_dict['quads_tilt']).ravel(),
-                            quads_tilt_ind, individuals=tilt_individuals, config=fit_cfg)
+        groups = _tilt_groups(quads_tilt_ind, tilt_individuals)
+        _apply_tilts(ring, fit_dict["quads_tilt"], groups, fit_cfg, reference=tilt_reference)
 
 
 # ----------------------- SOLVERS -----------------------
@@ -6149,7 +5941,15 @@ def pyloco(
     HCMCoupling = np.zeros(nHorCOR)
     VCMCoupling = np.zeros(nVerCOR)
 
-    deltaqt = np.zeros(len(quads_tilt_ind)) if ('quads_tilt' in fit_list) else None
+    tilt_reference = None
+    if "quads_tilt" in fit_list:
+        tilt_groups = _tilt_groups(quads_tilt_ind, tilt_individuals) if quads_tilt_ind is not None else []
+        quads_tilt_ind = [group[0] for group in tilt_groups] if tilt_individuals else tilt_groups
+        deltaqt = np.zeros(len(tilt_groups))
+        if not continue_from_previous:
+            tilt_reference = _tilt_reference(ring, tilt_groups, fit_cfg)
+    else:
+        deltaqt = None
 
     # The public production interface accepts the pure ORM and separate RF
     # response vectors.  Normalize that representation once, without asking
@@ -6236,6 +6036,7 @@ def pyloco(
         CMstep=CMstep, rfStep=rfStep, quad_individuals=quad_individuals,
         skew_individuals=skew_individuals, tilt_individuals=tilt_individuals,
         config=fit_cfg, _initial_vector=None if resume_dictionary else inetial_fit_parameters,
+        _legacy_tilt_defaults=continue_from_previous,
     )
     missing = set(fit_list) - blocks.keys()
     if missing:
@@ -6269,8 +6070,6 @@ def pyloco(
         )
 
     if not continue_from_previous:
-        # Tilt still uses its existing initialization until its transform and
-        # derivative semantics can be changed together.
         physical = build_full_fit_state(
             hbpm_gain=hbpm_gain, vbpm_gain=vbpm_gain,
             hbpm_coupling=hbpm_coupling, vbpm_coupling=vbpm_coupling,
@@ -6281,11 +6080,11 @@ def pyloco(
         )
         initial = {
             name: current_fit_parameters[span]
-            for name, span in blocks.items() if name != "quads_tilt"
+            for name, span in blocks.items()
         }
         changed = {
             name: values for name, values in initial.items()
-            if not np.array_equal(values, np.atleast_1d(physical[name]))
+            if name != "quads_tilt" and not np.array_equal(values, np.atleast_1d(physical[name]))
         }
         magnetic = {}
         magnetic_changes = {}
@@ -6309,6 +6108,19 @@ def pyloco(
                     if old != value:
                         magnetic[name] = initial[name]
                         magnetic_changes.setdefault(name, []).append((parameter, i, field, old, value))
+        if "quads_tilt" in initial:
+            deltaqt = initial["quads_tilt"]
+            entrance, exit, method = _tilt_settings(fit_cfg)
+            for parameter, (group, value) in enumerate(zip(tilt_groups, deltaqt)):
+                for i in group:
+                    old = tilt_reference[i]
+                    new = value if method == "set" else old + value
+                    if old != new:
+                        magnetic_changes.setdefault("quads_tilt", []).append(
+                            (parameter, i, (f"{entrance}/{exit}", None), old, new)
+                        )
+            if "quads_tilt" in magnetic_changes:
+                magnetic["quads_tilt"] = deltaqt
         changed.update(magnetic)
         if magnetic:
             # LM has always left the caller's lattice untouched. GN still
@@ -6318,6 +6130,7 @@ def pyloco(
             _apply_fit_to_ring(
                 ring, magnetic, quads_ords, quads_tilt_ind, skew_ords,
                 quad_individuals, skew_individuals, tilt_individuals, fit_cfg,
+                tilt_reference=tilt_reference,
             )
 
         quads_fit = initial.get("quads", quads_fit)
@@ -6348,6 +6161,7 @@ def pyloco(
                 "delta_rf": ("Model RF excitation separation", "Hz"),
                 "quads": ("Normal quadrupole strengths", None),
                 "skew_quads": ("Skew quadrupole strengths", None),
+                "quads_tilt": ("Quadrupole tilts", "rad"),
             }
             lines = [
                 "[pyLOCO] Initial model preparation:",
@@ -6363,9 +6177,10 @@ def pyloco(
                         for _, i, (attr, index), old, new in entries[:12]:
                             element = ring[i]
                             unit = (f"m^-{index + int(element.Length > 0)}"
-                                    if attr in ("PolynomA", "PolynomB") else "native attribute units")
-                            LOGGER.debug("Initial %s: %s (ordinal %s) %s[%s]: %s -> %s %s",
-                                         name, element.FamName, i, attr, index, old, new, unit)
+                                    if attr in ("PolynomA", "PolynomB") else unit or "native attribute units")
+                            field = f"{attr}[{index}]" if index is not None else attr
+                            LOGGER.debug("Initial %s: %s (ordinal %s) %s: %s -> %s %s",
+                                         name, element.FamName, i, field, old, new, unit)
                 else:
                     old = np.atleast_1d(physical[name])
                     indices = np.flatnonzero(old != values)
@@ -6828,6 +6643,7 @@ def pyloco(
                     HCMEnergyShift=HCMEnergyShift, VCMEnergyShift=VCMEnergyShift, includeDispersion=includeDispersion,
                     response_matrix_calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
                     fixedpathlength=fixedpathlength,
+                    tilt_reference=tilt_reference,
                 )
 
                 # Trial ORM on the *temp* ring
@@ -7015,8 +6831,11 @@ def pyloco(
                 skew_quads_fit = np.asarray(fit_dict['skew_quads']).ravel()
 
             # 5) Apply lattice changes to ring
-            _apply_fit_to_ring(ring, fit_dict, quads_ords, quads_tilt_ind, skew_ords, quad_individuals,
-            skew_individuals, tilt_individuals,fit_cfg)
+            _apply_fit_to_ring(
+                ring, fit_dict, quads_ords, quads_tilt_ind, skew_ords,
+                quad_individuals, skew_individuals, tilt_individuals, fit_cfg,
+                tilt_reference=tilt_reference,
+            )
 
 
 
@@ -7164,6 +6983,7 @@ def pyloco(
                 J_=J_,
                 response_matrix_calculator=response_matrix_calculator, Frequency=Frequency, HarmNumber=HarmNumber,
                 fixedpathlength=fixedpathlength, energy_shift_dispersion=energy_shift_dispersion, remove_coupling_=filter_orm_terms,
+                tilt_reference=tilt_reference,
             )
 
             delta_chi2_history.append(delta_chi2_iter)

@@ -136,112 +136,81 @@ def _set_R_mats(elem: Any, R1_attr: str, R2_attr: str, psi: float):
     setattr(elem, R1_attr, R1)
     setattr(elem, R2_attr, R2)
 
+def _tilt_settings(config):
+    entrance = _cfg_get(config, "quads_tilt_attr_R1", "R1")
+    exit = _cfg_get(config, "quads_tilt_attr_R2", "R2")
+    method = _cfg_get(config, "quads_tilt_method", "set").lower()
+    if method not in ("set", "add"):
+        raise ValueError("quads_tilt_method must be 'set' or 'add'")
+    if not all(isinstance(attr, str) and attr for attr in (entrance, exit)) or entrance == exit:
+        raise ValueError("Tilt entrance and exit attributes must be distinct names.")
+    return entrance, exit, method
+
+
+def _tilt_groups(ordinals, individuals):
+    if np.isscalar(ordinals):
+        ordinals = [ordinals]
+    if individuals:
+        groups = [[i] for selection in ordinals for i in _family_members(selection)]
+    else:
+        groups = [_family_members(selection) for selection in ordinals]
+    indices = [i for group in groups for i in group]
+    if any(not group for group in groups) or len(set(indices)) != len(indices):
+        raise ValueError("Tilt selection contains an empty or overlapping group.")
+    return groups
+
+
+def _read_tilt(element, entrance, exit):
+    """Read an unambiguous pure transverse roll, without touching translations."""
+    identity = np.eye(6)
+    r1 = np.asarray(getattr(element, entrance, identity))
+    r2 = np.asarray(getattr(element, exit, identity))
+    if r1.shape == r2.shape == (6, 6) and np.isfinite(r1).all() and np.isfinite(r2).all():
+        angle = _extract_psi_from_R1(r1)
+        expected = _make_R_mats(angle)
+        if all(np.allclose(actual, nominal, rtol=0, atol=1e-12)
+               for actual, nominal in zip((r1, r2), expected)):
+            return angle
+    raise ValueError(
+        f"{element.FamName}: {entrance}/{exit} must be a consistent pair of pure transverse "
+        "roll matrices. Composite or inconsistent transformations are unsupported."
+    )
+
+
+def _tilt_reference(ring, groups, config):
+    entrance, exit, _ = _tilt_settings(config)
+    return {i: _read_tilt(ring[i], entrance, exit) for group in groups for i in group}
+
+
+def _apply_tilts(ring, values, groups, config, reference=None):
+    """Apply absolute or relative tilts. A supplied reference is fixed by the fit."""
+    entrance, exit, method = _tilt_settings(config)
+    values = np.asarray(values, dtype=float).ravel()
+    if len(values) != len(groups) or not np.isfinite(values).all():
+        raise ValueError("Provide one finite tilt value per selected parameter.")
+    if reference is None:
+        reference = _tilt_reference(ring, groups, config)
+    for value, group in zip(values, groups):
+        for i in group:
+            angle = value if method == "set" else reference[i] + value
+            _set_R_mats(ring[i], entrance, exit, angle)
+
+
 def set_correction_tilt(
     ring,
-    psi_values: Sequence[float],   # radians
+    psi_values: Sequence[float],
     elem_ind: Sequence,
     *,
     individuals: bool = True,
     config: Optional[object] = None,
 ):
+    """Set absolute rolls or add radians to the current rolls of selected elements.
+
+    The standalone add operation remains incremental. Fits use a separate fixed
+    reference for their cumulative relative parameters.
     """
-    Apply quadrupole tilts by writing R1/R2 computed from Ïˆ (radians).
-    Config keys:
-      - quads_tilt_attr_R1: 'R1' (default)
-      - quads_tilt_attr_R2: 'R2' (default)
-      - quads_tilt_method:  'set' or 'add' (default 'set')
-    """
-    R1_attr = _cfg_get(config, "quads_tilt_attr_R1", "R1")
-    R2_attr = _cfg_get(config, "quads_tilt_attr_R2", "R2")
-    method  = _cfg_get(config, "quads_tilt_method", "set").lower()
-    if method not in ("set", "add"):
-        raise ValueError("quads_tilt_method must be 'set' or 'add'")
-
-    # normalize inputs
-    psi_values = np.asarray(psi_values, dtype=float).ravel()
-    if np.isscalar(elem_ind):
-        elem_ind = [int(elem_ind)]
-    else:
-        elem_ind = list(elem_ind)
-
-    #cn_map = _commonname_index_map(ring)
-
-    def _apply(el, psi):
-        if method == "add":
-            psi0 = _extract_psi_from_R1(getattr(el, R1_attr, None))
-            _set_R_mats(el, R1_attr, R2_attr, psi0 + float(psi))
-        else:
-            _set_R_mats(el, R1_attr, R2_attr, float(psi))
-
-    #if individuals:
-    #    if len(psi_values) != len(elem_ind):
-    #        raise ValueError(f"len(psi_values)={len(psi_values)} != len(elem_ind)={len(elem_ind)} (individuals=True)")
-    #    for psi, i0 in zip(psi_values, elem_ind):
-    #        cname = getattr(ring[i0], "CommonName", None)
-    #        targets = cn_map.get(cname, [i0]) if cname is not None else [i0]
-    #        for ti in targets:
-    #            _apply(ring[ti], psi)
-
-    if individuals:
-        if len(psi_values) != len(elem_ind):
-            raise ValueError(
-                f"len(psi_values)={len(psi_values)} != "
-                f"len(elem_ind)={len(elem_ind)} (individuals=True)"
-            )
-
-        for psi, i0 in zip(psi_values, elem_ind):
-            _apply(ring[int(i0)], psi)
-    #else:
-    #    if len(psi_values) != len(elem_ind):
-    #        raise ValueError(f"len(psi_values)={len(psi_values)} != n_families={len(elem_ind)} (individuals=False)")
-    #    for psi, fam in zip(psi_values, elem_ind):
-    #        fam = list(fam)
-    #        if not fam:
-    #            continue
-    #        cname = getattr(ring[fam[0]], "CommonName", None)
-    #        targets = set(fam)
-    #        if cname is not None:
-    #            targets.update(cn_map.get(cname, []))
-    #        for ti in sorted(targets):
-    #            _apply(ring[ti], psi)
-
-    else:
-
-        if len(psi_values) != len(elem_ind):
-            raise ValueError(
-                f"len(psi_values)={len(psi_values)} != "
-                f"n_families={len(elem_ind)} "
-                f"(individuals=False)"
-            )
-
-        for psi, fam in zip(
-            psi_values,
-            elem_ind,
-        ):
-
-            # The supplied indices explicitly define the family.
-            if np.isscalar(fam):
-                fam = [int(fam)]
-            else:
-                fam = [int(i) for i in fam]
-
-            if not fam:
-                continue
-
-            # Apply the same family parameter to exactly
-            # the supplied family members.
-            #
-            # IMPORTANT:
-            # No CommonName lookup or expansion.
-            for i0 in fam:
-
-                _apply(
-                    ring[i0],
-                    psi,
-                )
-
+    _apply_tilts(ring, psi_values, _tilt_groups(elem_ind, individuals), config)
     return ring
-
 
 
 def _parse_attr_and_index(
